@@ -1550,6 +1550,9 @@ class DatabaseFacade {
           max: 10,
           idleTimeoutMillis: 30000
         });
+        // Hosted databases such as Neon close idle connections when they go to sleep. Without a
+        // listener that would stop the whole server; the pool opens a new connection by itself.
+        pool.on('error', err => console.error('PostgreSQL connection closed:', err.message));
         const pgAdapter = new PostgresDatabaseAdapter(pool);
         await pgAdapter.init();
         this.adapter = pgAdapter;
