@@ -220,7 +220,46 @@ async function adminFetch(url, options = {}) {
   return res;
 }
 
+async function initShowAnswersToggle() {
+  const toggle = document.getElementById('showAnswersToggle');
+  if (!toggle) return;
+  toggle.onchange = async () => {
+    const enabled = toggle.checked;
+    toggle.disabled = true;
+    try {
+      const res = await adminFetch('/api/admin/settings', {
+        method: 'POST',
+        body: JSON.stringify({ showCorrectAnswers: enabled })
+      });
+      if (!res.ok) throw new Error();
+      showAdminToast(enabled ? 'Учні бачать правильні відповіді після здачі' : 'Правильні відповіді приховано від учнів');
+    } catch {
+      toggle.checked = !enabled;
+      showAdminToast('Не вдалося змінити налаштування', false);
+    }
+    toggle.disabled = false;
+  };
+  try {
+    const res = await adminFetch('/api/admin/settings');
+    if (!res.ok) throw new Error();
+    toggle.checked = !!(await res.json()).showCorrectAnswers;
+    toggle.disabled = false;
+  } catch {
+    showAdminToast('Не вдалося завантажити налаштування показу відповідей', false);
+  }
+}
+
+// Signing in again after the session expired must not attach every button handler a second time.
+let panelStarted = false;
 function init() {
+  if (panelStarted) {
+    initWebSocket();
+    loadSessions();
+    loadAdminTestsList();
+    return;
+  }
+  panelStarted = true;
+  initShowAnswersToggle();
   initWebSocket();
   syncPauseExamState();
   loadSessions();
@@ -455,9 +494,9 @@ function init() {
 function renderAvatarHtml(avatar, studentName, size = 30) {
   let color = '#6366f1';
   let val = '?';
-  if (avatar && avatar.color) color = avatar.color;
+  if (avatar && /^#[0-9a-f]{6}$/i.test(avatar.color)) color = avatar.color;
   if (avatar && avatar.value) {
-    val = avatar.value;
+    val = String(avatar.value);
   } else if (studentName) {
     const parts = (studentName || '').trim().split(/\s+/).filter(Boolean);
     val = parts.length >= 2 ? (parts[0][0] + parts[1][0]).toUpperCase() : (studentName || '').substring(0, 2).toUpperCase() || '?';
@@ -466,7 +505,7 @@ function renderAvatarHtml(avatar, studentName, size = 30) {
     for (let i = 0; i < studentName.length; i++) hash = (hash << 5) - hash + studentName.charCodeAt(i);
     color = colors[Math.abs(hash) % colors.length];
   }
-  if ((avatar && avatar.type === 'emoji') || (typeof val === 'string' && val.startsWith('/img/'))) {
+  if (/^\/img\/avatars\/[a-z0-9_-]+\.svg$/i.test(val)) {
     const imgSize = Math.round(size * 0.62);
     return `<span style="width:${size}px; height:${size}px; border-radius:50%; background:${color}; display:inline-flex; align-items:center; justify-content:center; flex-shrink:0; box-shadow:0 2px 6px rgba(0,0,0,0.15); user-select:none; margin-right:8px; vertical-align:middle; overflow:hidden;"><img src="${val}" style="width:${imgSize}px;height:${imgSize}px;display:block;object-fit:contain;margin:auto;filter:drop-shadow(0 1px 2px rgba(0,0,0,0.3));" alt=""></span>`;
   }
@@ -985,18 +1024,32 @@ function initWebSocket() {
   }
 }
 
+// Excel runs cells starting with these characters as formulas, so a quote is put before them.
+function csvText(value) {
+  const text = String(value ?? '').trim();
+  return `"${(/^[=+\-@]/.test(text) ? `'${text}` : text).replace(/"/g, '""')}"`;
+}
+
 function showAdminToast(msg, isSuccess = true) {
   const existing = document.querySelector('.admin-toast-banner');
   if (existing) existing.remove();
   const toast = document.createElement('div');
   toast.className = 'admin-toast-banner';
-  toast.innerHTML = `<img src="/img/icons/${isSuccess ? 'check' : 'warning'}.svg" class="pixel-icon inline" alt=""> <span>${msg}</span>`;
+  toast.innerHTML = `<img src="/img/icons/${isSuccess ? 'check' : 'warning'}.svg" class="pixel-icon inline" alt=""> <span></span>`;
+  toast.querySelector('span').textContent = msg;
   document.body.appendChild(toast);
   setTimeout(() => {
     toast.style.opacity = '0';
     toast.style.transform = 'translateY(-10px)';
     setTimeout(() => toast.remove(), 350);
   }, 4000);
+}
+
+window.showAdminToast = showAdminToast;
+window.adminConfirm = adminConfirm;
+
+function formatScore(item, separator = ' з ') {
+  return `${Math.round((item.rawScore || 0) * 100) / 100}${separator}${item.maxScore ?? item.totalQuestions ?? 0}`;
 }
 
 function adminAlert(msg, isSuccess = false) {
@@ -1008,8 +1061,8 @@ function adminConfirm(msg) {
     const overlay = document.createElement('div');
     overlay.style.cssText = 'position:fixed;inset:0;background:rgba(0,0,0,0.55);z-index:99999;display:flex;align-items:center;justify-content:center;padding:16px;';
     const box = document.createElement('div');
-    box.style.cssText = 'background:var(--surface-1,#fff);border-radius:14px;padding:28px 24px;max-width:420px;width:100%;box-shadow:0 8px 32px rgba(0,0,0,0.18);';
-    box.innerHTML = `<div style="font-size:15px;font-weight:600;margin-bottom:20px;line-height:1.4;">${msg.replace(/\n/g,'<br>')}</div><div style="display:flex;gap:10px;justify-content:flex-end;"><button id="_ac_cancel" class="btn-secondary" style="padding:8px 20px;">Скасувати</button><button id="_ac_ok" class="btn-primary" style="padding:8px 20px;">Підтвердити</button></div>`;
+    box.style.cssText = 'background:var(--bg);color:var(--text);border:1px solid var(--border);border-radius:14px;padding:28px 24px;max-width:420px;width:100%;box-shadow:0 8px 32px rgba(0,0,0,0.18);';
+    box.innerHTML = `<div style="font-size:15px;font-weight:600;margin-bottom:20px;line-height:1.4;">${escapeHtml(msg).replace(/\n/g,'<br>')}</div><div style="display:flex;gap:10px;justify-content:flex-end;"><button id="_ac_cancel" class="btn-secondary" style="padding:8px 20px;">Скасувати</button><button id="_ac_ok" class="btn-primary" style="padding:8px 20px;">Підтвердити</button></div>`;
     overlay.appendChild(box);
     document.body.appendChild(overlay);
     const cleanup = (val) => { overlay.remove(); resolve(val); };
@@ -1145,12 +1198,12 @@ function appendLiveIncident(incident) {
     <div class="timeline-icon">${icon}</div>
     <div class="timeline-details">
       <div class="timeline-header">
-        <span class="timeline-name">${incident.studentName || 'Студент'}</span>
+        <span class="timeline-name">${escapeHtml(incident.studentName || 'Студент')}</span>
         <span class="timeline-time">${new Date(incident.timestamp).toLocaleTimeString()}</span>
       </div>
       <div class="timeline-text">
-        <strong>${incident.message}</strong>
-        ${incident.penalty ? ` (Штраф: -${incident.penalty}%)` : ''}
+        <strong>${escapeHtml(incident.message)}</strong>
+        ${Number(incident.penalty) ? ` (Штраф: -${Number(incident.penalty)}%)` : ''}
       </div>
     </div>
   `;
@@ -1261,12 +1314,12 @@ function renderSessionsTable() {
       const scoreColor = score12 >= 10 ? 'var(--accent-green)' : (score12 >= 7 ? 'var(--accent-blue)' : (score12 >= 4 ? 'var(--accent-amber)' : 'var(--accent-red)'));
       scoreDisplay = `
         <div style="font-size: 15px; font-weight: 800; color: ${scoreColor};">${score12} / 12 б.</div>
-        <div style="font-size: 10px; color: var(--text-muted);">${s.rawScore || 0} з ${s.totalQuestions || 0} (${s.scorePercentage || 0}%)</div>
+        <div style="font-size: 10px; color: var(--text-muted);">${formatScore(s)} б. (${s.scorePercentage || 0}%)</div>
       `;
     }
 
     const netStats = s.networkStats || { averageLatency: 0, packetLossCount: 0 };
-    const livePing = s.lastLatency !== undefined ? s.lastLatency : netStats.averageLatency;
+    const livePing = Number(s.lastLatency !== undefined ? s.lastLatency : netStats.averageLatency) || 0;
 
     const isMob = s.clientInfo && (s.clientInfo.isMobile || s.clientInfo.deviceType === 'mobile');
     const deviceBadge = isMob
@@ -1293,7 +1346,7 @@ function renderSessionsTable() {
           </div>
         </div>
       </td>
-      <td>${s.studentId}</td>
+      <td>${escapeHtml(s.studentId)}</td>
       <td>${scoreDisplay}</td>
       <td>
         <span class="tag-badge ${trustBadgeClass}">${s.trustScore}%</span>
@@ -1511,7 +1564,7 @@ window.inspectSession = async function(sessionId, scrollOnMobile = false) {
       const s12 = sess.score12 !== undefined ? sess.score12 : (sess.totalQuestions > 0 ? Math.min(12, Math.max(1, Math.round((sess.rawScore / sess.totalQuestions) * 12))) : 1);
       if (score12Box) score12Box.textContent = `${s12} / 12 балів` + (sess.score12ManualOverride ? ' (вручну)' : '');
 
-      if (score12Sub) score12Sub.textContent = `Правильних відповідей: ${sess.rawScore || 0} з ${sess.totalQuestions || 0} (${sess.scorePercentage || 0}%)`;
+      if (score12Sub) score12Sub.textContent = `Набрано балів: ${formatScore(sess)} (${sess.scorePercentage || 0}%)`;
       if (overrideScoreInput) overrideScoreInput.value = s12;
       if (toggleScoreOverrideBtn) toggleScoreOverrideBtn.style.display = '';
     } else {
@@ -2235,10 +2288,11 @@ function renderTestCatalog() {
         updateActiveTestBadge();
         try {
           const isLite = document.documentElement.getAttribute('data-ui-mode') === 'lite';
-          await adminFetch('/api/admin/active-test', {
+          const res = await adminFetch('/api/admin/active-test', {
             method: 'POST',
             body: JSON.stringify({ testId: t.id, liteMode: isLite })
           });
+          if (!res.ok) throw new Error('Не вдалося зробити тест активним');
           showAdminToast(`Тест «${t.title}» призначено активним!`, true);
           checkTunnelStatus();
           await loadAdminTest();
@@ -2247,29 +2301,15 @@ function renderTestCatalog() {
           await loadTestAnalytics(t.id);
           await loadAdminLeaderboard(t.id);
           renderTestCatalog();
-        } catch {}
+        } catch (err) {
+          adminAlert('Помилка: ' + err.message);
+        }
       });
     }
 
     const delBtn = card.querySelector('.card-delete-btn');
     if (delBtn) {
-      delBtn.addEventListener('click', async () => {
-        const ok = await showModernConfirm(`Видалити тест «${t.title}»? Цю дію не можна скасувати.`, 'Видалення тесту', 'Видалити');
-        if (!ok) return;
-        try {
-          const res = await adminFetch(`/api/admin/tests/${encodeURIComponent(t.id)}`, { method: 'DELETE' });
-          if (res.ok) {
-            allAdminTests = allAdminTests.filter(item => item.id !== t.id);
-            window.allAdminTests = allAdminTests;
-            showAdminToast('Тест успішно видалено', true);
-            if (selectedAdminTestId === t.id && allAdminTests[0]) {
-              selectedAdminTestId = allAdminTests[0].id;
-            }
-            renderAdminTestSelectorOptions();
-            renderTestCatalog();
-          }
-        } catch {}
-      });
+      delBtn.addEventListener('click', () => deleteTestWithConfirm(t.id, t.title));
     }
 
     container.appendChild(card);
@@ -2424,12 +2464,32 @@ function renderAdminTestSelectorOptions() {
   updateActiveTestBadge();
 }
 
+async function deleteTestWithConfirm(testId, title) {
+  if (!await adminConfirm(`Ви дійсно бажаєте видалити тест "${title}"?\nЦю дію неможливо скасувати!`)) return;
+  try {
+    const res = await adminFetch(`/api/admin/tests/${encodeURIComponent(testId)}`, { method: 'DELETE' });
+    if (!res.ok) {
+      const err = await res.json().catch(() => ({}));
+      throw new Error(err.error || 'Помилка видалення');
+    }
+    showAdminToast('Тест видалено');
+    const wasSelected = selectedAdminTestId === testId;
+    await loadAdminTestsList();
+    if (wasSelected && allAdminTests.length > 0) {
+      await loadAdminTest();
+      await loadTestAnalytics(selectedAdminTestId);
+      await loadAdminLeaderboard(selectedAdminTestId);
+    }
+  } catch (err) {
+    adminAlert('Помилка: ' + err.message);
+  }
+}
+
 async function loadAdminTestsList() {
   try {
     const res = await adminFetch('/api/admin/tests');
     if (!res.ok) return;
-    allAdminTests = await res.json();
-    if (!allAdminTests || allAdminTests.length === 0) return;
+    allAdminTests = (await res.json()) || [];
     window.allAdminTests = allAdminTests;
 
     try {
@@ -2477,12 +2537,15 @@ function initMultiTestControls() {
     updateActiveTestBadge();
     const isLite = document.documentElement.getAttribute('data-ui-mode') === 'lite';
     try {
-      await adminFetch('/api/admin/active-test', {
+      const res = await adminFetch('/api/admin/active-test', {
         method: 'POST',
         body: JSON.stringify({ testId: selectedAdminTestId, liteMode: isLite })
       });
+      if (!res.ok) throw new Error('Не вдалося змінити активний тест');
       showAdminToast('Активний тест змінено для всіх учнів', true);
-    } catch {}
+    } catch (err) {
+      adminAlert('Помилка: ' + err.message);
+    }
     await loadAdminTest();
     await loadTestAnalytics(selectedAdminTestId);
     await loadAdminLeaderboard(selectedAdminTestId);
@@ -2708,7 +2771,7 @@ function initMultiTestControls() {
         } else if (fillMethod === 'import') {
           switchTabTo('testEditor');
           setTimeout(() => {
-            const importBtn = document.getElementById('openImportQuestionsBtn');
+            const importBtn = document.getElementById('openImportModalBtn');
             if (importBtn) importBtn.click();
           }, 400);
         } else {
@@ -2726,29 +2789,9 @@ function initMultiTestControls() {
   }
 
   if (deleteActiveTestBtn) {
-    deleteActiveTestBtn.addEventListener('click', async () => {
+    deleteActiveTestBtn.addEventListener('click', () => {
       const current = allAdminTests.find(t => t.id === selectedAdminTestId);
-      const name = current ? current.title : selectedAdminTestId;
-      if (!await adminConfirm(`Ви дійсно бажаєте видалити тест "${name}"?\nЦю дію неможливо скасувати!`)) return;
-
-      try {
-        const res = await adminFetch(`/api/admin/tests/${selectedAdminTestId}`, { method: 'DELETE' });
-        if (!res.ok) {
-          const err = await res.json();
-          throw new Error(err.error || 'Помилка видалення');
-        }
-        showAdminToast('Тест видалено');
-        await loadAdminTestsList();
-        if (allAdminTests.length > 0) {
-          selectedAdminTestId = allAdminTests[0].id;
-          adminTestSelector.value = selectedAdminTestId;
-        }
-        await loadAdminTest();
-        await loadTestAnalytics(selectedAdminTestId);
-        await loadAdminLeaderboard(selectedAdminTestId);
-      } catch (err) {
-        adminAlert('Помилка: ' + err.message);
-      }
+      return deleteTestWithConfirm(selectedAdminTestId, current ? current.title : selectedAdminTestId);
     });
   }
 }
@@ -2799,9 +2842,9 @@ function renderLiveRadarGrid() {
     const name = (sess && sess.studentName) ? sess.studentName : (student.studentName || 'Студент');
     const studentClass = (sess && sess.studentId) ? sess.studentId : '';
     const trust = (sess && sess.trustScore !== undefined) ? sess.trustScore : 100;
-    const latency = student.latency || (sess && sess.lastLatency) || 0;
-    const qIdx = student.questionIndex || 1;
-    const qTotal = student.totalQuestions || (sess && sess.questions ? sess.questions.length : 1);
+    const latency = Number(student.latency || (sess && sess.lastLatency)) || 0;
+    const qIdx = Number(student.questionIndex) || 1;
+    const qTotal = Number(student.totalQuestions) || (sess && sess.questions ? sess.questions.length : 1);
     const pct = Math.min(100, Math.round((qIdx / Math.max(1, qTotal)) * 100));
 
     const isHighPing = latency > 250;
@@ -3099,7 +3142,7 @@ function renderAdminLeaderboardTable() {
       <td>${escapeHtml(item.studentId || '—')}</td>
       <td style="font-size: 11px; color: var(--text-muted);">${escapeHtml(item.testTitle || 'Тест')}</td>
       <td style="color: var(--accent-blue); font-weight: 800; font-size: 14px;">${item.score12} / 12</td>
-      <td>${item.rawScore}/${item.totalQuestions} (${item.scorePercentage}%)</td>
+      <td>${formatScore(item)} (${item.scorePercentage}%)</td>
       <td><span class="tag-badge ${item.trustScore >= 70 ? 'approved' : 'warning'}" style="font-size: 10px;">${item.trustScore}%</span></td>
       <td style="color: var(--text-muted); font-size: 11px;">${durStr}</td>
       <td style="color: var(--text-muted); font-size: 11px;">${dateStr}</td>
@@ -3114,7 +3157,7 @@ function exportLeaderboardCsv() {
   const rows = Array.from(table.querySelectorAll('tr'));
   let csv = '\uFEFF';
   rows.forEach(r => {
-    const cols = Array.from(r.querySelectorAll('th, td')).map(c => `"${c.textContent.replace(/"/g, '""').trim()}"`);
+    const cols = Array.from(r.querySelectorAll('th, td')).map(c => csvText(c.textContent));
     csv += cols.join(';') + '\r\n';
   });
   const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
@@ -3419,10 +3462,9 @@ function renderQuestionsList() {
   });
 }
 
+const HTML_ESCAPES = { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' };
 function escapeHtml(text) {
-  const div = document.createElement('div');
-  div.textContent = text || '';
-  return div.innerHTML;
+  return String(text || '').replace(/[&<>"']/g, ch => HTML_ESCAPES[ch]);
 }
 
 let selectedHotspotCoords = null;
@@ -4218,8 +4260,8 @@ function initSessionsExport() {
         'Тест',
         'Оцінка (1-12)',
         'Відсоток (%)',
-        'Правильних',
-        'Всього питань',
+        'Набрано балів',
+        'Максимум балів',
         'Час початку',
         'Час завершення',
         'Доброчесність (%)',
@@ -4236,13 +4278,13 @@ function initSessionsExport() {
 
         return [
           idx + 1,
-          `"${(s.studentName || '').replace(/"/g, '""')}"`,
-          `"${(s.studentId || '').replace(/"/g, '""')}"`,
-          `"${testTitle.replace(/"/g, '""')}"`,
+          csvText(s.studentName),
+          csvText(s.studentId),
+          csvText(testTitle),
           score12,
           `"${percent}"`,
-          s.rawScore || 0,
-          s.totalQuestions || 0,
+          String(Math.round((s.rawScore || 0) * 100) / 100).replace('.', ','),
+          s.maxScore ?? s.totalQuestions ?? 0,
           `"${start}"`,
           `"${finish}"`,
           `${s.trustScore}%`,
@@ -4299,7 +4341,7 @@ function initSessionsExport() {
             <td style="text-align:center;">${escapeHtml(s.studentId || '—')}</td>
             <td style="text-align:center; font-weight: bold; font-size: 13pt;">${score12}</td>
             <td style="text-align:center;">${percent}</td>
-            <td style="text-align:center;">${s.rawScore || 0} / ${s.totalQuestions || 0}</td>
+            <td style="text-align:center;">${formatScore(s, ' / ')}</td>
             <td style="text-align:center;">${s.trustScore}%</td>
             <td style="text-align:center;">${s.incidentsCount || 0}</td>
           </tr>
@@ -4387,12 +4429,29 @@ function initImportQuestionsControls() {
     importFileInput.addEventListener('change', (e) => {
       const file = e.target.files && e.target.files[0];
       if (!file) return;
+      e.target.value = '';
+      const isDocx = file.name.toLowerCase().endsWith('.docx');
       const reader = new FileReader();
-      reader.onload = (evt) => {
-        importRawTextInput.value = evt.target.result;
-        showAdminToast(`Файл "${file.name}" завантажено у вікно`);
+      reader.onload = async (evt) => {
+        try {
+          let text = evt.target.result;
+          if (isDocx) {
+            const res = await adminFetch('/api/admin/extract-document-text', {
+              method: 'POST',
+              body: JSON.stringify({ fileName: file.name, base64Data: text })
+            });
+            const data = await res.json().catch(() => ({}));
+            if (!res.ok) throw new Error(data.error || 'Не вдалося прочитати файл');
+            text = data.text;
+          }
+          importRawTextInput.value = text;
+          showAdminToast(`Файл "${file.name}" завантажено у вікно`);
+        } catch (err) {
+          adminAlert('Помилка: ' + err.message);
+        }
       };
-      reader.readAsText(file);
+      if (isDocx) reader.readAsDataURL(file);
+      else reader.readAsText(file);
     });
   }
 
@@ -4495,9 +4554,15 @@ function initImportQuestionsControls() {
         submitImportQuestionsBtn.disabled = true;
         submitImportQuestionsBtn.textContent = 'Додавання...';
 
+        // The editor reloads from the server after an import, so unsaved edits are saved first.
+        if (typeof window.persistStudioTestToServer === 'function' && !await window.persistStudioTestToServer()) {
+          throw new Error('не вдалося зберегти поточні зміни тесту, імпорт скасовано');
+        }
+        const replaceExisting = !!document.getElementById('importReplaceExisting')?.checked;
+
         const res = await adminFetch(`/api/admin/tests/${encodeURIComponent(selectedAdminTestId)}/questions/bulk`, {
           method: 'POST',
-          body: JSON.stringify({ questions: questionsToAdd })
+          body: JSON.stringify({ questions: questionsToAdd, replaceExisting })
         });
         const data = await res.json();
         if (!res.ok) throw new Error(data.error || 'Помилка додавання питань');

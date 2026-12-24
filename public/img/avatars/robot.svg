@@ -1,23 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" width="64" height="64">
-  <defs>
-    <linearGradient id="botHead" x1="0%" y1="0%" x2="0%" y2="100%">
-      <stop offset="0%" stop-color="#38bdf8"/>
-      <stop offset="100%" stop-color="#0284c7"/>
-    </linearGradient>
-  </defs>
-  <line x1="32" y1="5" x2="32" y2="13" stroke="#0284c7" stroke-width="3" stroke-linecap="round"/>
-  <circle cx="32" cy="5" r="4" fill="#ef4444"/>
-  <rect x="7" y="25" width="6" height="14" rx="3" fill="#0284c7"/>
-  <rect x="51" y="25" width="6" height="14" rx="3" fill="#0284c7"/>
-  <rect x="12" y="13" width="40" height="38" rx="9" fill="url(#botHead)"/>
-  <rect x="15" y="16" width="34" height="32" rx="7" fill="#0f172a"/>
-  <circle cx="24" cy="27" r="4.5" fill="#22d3ee"/>
-  <circle cx="25.5" cy="25.5" r="1.5" fill="#ffffff"/>
-  <circle cx="40" cy="27" r="4.5" fill="#22d3ee"/>
-  <circle cx="41.5" cy="25.5" r="1.5" fill="#ffffff"/>
-  <rect x="22" y="38" width="20" height="5" rx="2.5" fill="#38bdf8"/>
-  <line x1="26" y1="38" x2="26" y2="43" stroke="#0f172a" stroke-width="1.8"/>
-  <line x1="30" y1="38" x2="30" y2="43" stroke="#0f172a" stroke-width="1.8"/>
-  <line x1="34" y1="38" x2="34" y2="43" stroke="#0f172a" stroke-width="1.8"/>
-  <line x1="38" y1="38" x2="38" y2="43" stroke="#0f172a" stroke-width="1.8"/>
+  <defs><linearGradient id="g" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#7fd6ff"/><stop offset="1" stop-color="#2f9be6"/></linearGradient><g id="s"><rect x="10" y="17" width="44" height="40" rx="11"/><rect x="5" y="28" width="10" height="16" rx="4"/><rect x="49" y="28" width="10" height="16" rx="4"/><rect x="30" y="9" width="4" height="10"/><circle cx="32" cy="9" r="4.5"/></g></defs>
+  <use href="#s" fill="#fff" stroke="#fff" stroke-width="8" stroke-linejoin="round"/>
+  <use href="#s" fill="#2b2140" stroke="#2b2140" stroke-width="4" stroke-linejoin="round"/>
+  <rect x="30" y="9" width="4" height="10" fill="#5b4d7a"/><circle cx="32" cy="9" r="4.5" fill="#ff5470"/><rect x="5" y="28" width="10" height="16" rx="4" fill="#ffc233"/><rect x="49" y="28" width="10" height="16" rx="4" fill="#ffc233"/><rect x="10" y="17" width="44" height="40" rx="11" fill="url(#g)"/><rect x="15" y="23" width="34" height="28" rx="8" fill="#2b2140"/><rect x="20.5" y="29" width="7" height="9" rx="3.5" fill="#5cf2e3"/><rect x="36.5" y="29" width="7" height="9" rx="3.5" fill="#5cf2e3"/><path d="M26 43.5Q32 48 38 43.5" fill="none" stroke="#5cf2e3" stroke-width="2.8" stroke-linecap="round" stroke-linejoin="round"/><path d="M16 20.5H24" fill="none" stroke="#d6f3ff" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
 </svg>

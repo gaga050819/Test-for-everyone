@@ -1,16 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" width="64" height="64">
-  <defs>
-    <linearGradient id="boltFace" x1="0%" y1="0%" x2="100%" y2="100%">
-      <stop offset="0%" stop-color="#fef08a"/>
-      <stop offset="60%" stop-color="#facc15"/>
-      <stop offset="100%" stop-color="#f59e0b"/>
-    </linearGradient>
-    <linearGradient id="boltShadow" x1="0%" y1="0%" x2="100%" y2="100%">
-      <stop offset="0%" stop-color="#d97706"/>
-      <stop offset="100%" stop-color="#92400e"/>
-    </linearGradient>
-  </defs>
-  <path d="M41 4 L14 34 L31 34 L21 60 L52 26 L35 26 Z" fill="url(#boltShadow)"/>
-  <path d="M38 6 L17 32 L31 32 L24 54 L47 28 L34 28 Z" fill="url(#boltFace)"/>
-  <polygon points="36,9 23,30 31,30 27,46 42,28 33,28" fill="#ffffff" opacity="0.5"/>
+  <defs><linearGradient id="g" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#ffec5c"/><stop offset="1" stop-color="#ffab14"/></linearGradient><g id="s"><path d="M27 5H46L38 23H52L23 59L29 36H13Z"/></g></defs>
+  <use href="#s" fill="#fff" stroke="#fff" stroke-width="8" stroke-linejoin="round"/>
+  <use href="#s" fill="#2b2140" stroke="#2b2140" stroke-width="4" stroke-linejoin="round"/>
+  <path d="M27 5H46L38 23H52L23 59L29 36H13Z" fill="url(#g)"/><path d="M46 5L38 23H52L23 59L27 44L42 27H31L40 5Z" fill="#f58a07" opacity=".55"/><path d="M28.5 10L20 30" fill="none" stroke="#fffbd1" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/>
 </svg>

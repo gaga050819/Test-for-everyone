@@ -1,11 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" width="64" height="64">
-  <polygon points="19,11 45,11 58,26 32,56 6,26" fill="#0284c7"/>
-  <polygon points="21,13 43,13 54,25 32,52 10,25" fill="#38bdf8"/>
-  <polygon points="21,13 43,13 37,25 27,25" fill="#f0f9ff"/>
-  <polygon points="21,13 27,25 10,25" fill="#bae6fd"/>
-  <polygon points="43,13 54,25 37,25" fill="#7dd3fc"/>
-  <polygon points="27,25 37,25 32,52" fill="#bae6fd"/>
-  <polygon points="10,25 27,25 32,52" fill="#7dd3fc"/>
-  <polygon points="37,25 54,25 32,52" fill="#0284c7"/>
-  <polygon points="45,14 47,19 52,20 48,22 49,27 45,23 41,27 42,22 38,20 43,19" fill="#ffffff" opacity="0.8"/>
+  <defs><g id="s"><path d="M17 10H47L59 26L32 58L5 26Z"/></g></defs>
+  <use href="#s" fill="#fff" stroke="#fff" stroke-width="8" stroke-linejoin="round"/>
+  <use href="#s" fill="#2b2140" stroke="#2b2140" stroke-width="4" stroke-linejoin="round"/>
+  <path d="M17 10H47L59 26L32 58L5 26Z" fill="#4fc9f5"/><path d="M17 10L22 26H5Z" fill="#a5e8ff"/><path d="M17 10H32L22 26Z" fill="#d8f6ff"/><path d="M32 10L42 26H22Z" fill="#fff"/><path d="M32 10H47L42 26Z" fill="#a5e8ff"/><path d="M47 10L59 26H42Z" fill="#4fc9f5"/><path d="M5 26H22L32 58Z" fill="#6fd6fb"/><path d="M22 26H42L32 58Z" fill="#a5e8ff"/><path d="M42 26H59L32 58Z" fill="#1d9fe0"/>
 </svg>

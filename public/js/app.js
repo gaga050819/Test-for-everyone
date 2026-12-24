@@ -379,7 +379,7 @@ async function measureLivePing() {
     updateLivePingUI(0, false);
   }
 }
-setInterval(measureLivePing, 2000);
+setInterval(measureLivePing, 5000);
 measureLivePing();
 
 function updateLivePingUI(latency, isOnline) {
@@ -392,6 +392,7 @@ function updateLivePingUI(latency, isOnline) {
   if (testVal) testVal.textContent = isOnline ? `${latency} ms` : 'Офлайн';
 }
 
+let answerSaveTimer = null;
 function persistLocalSession() {
   if (!currentSession || !currentTest) return;
   const data = {
@@ -409,6 +410,13 @@ function persistLocalSession() {
   try {
     localStorage.setItem('secure_exam_active_session', JSON.stringify(data));
   } catch {}
+  // Typing triggers this on every key, so network saves are grouped.
+  clearTimeout(answerSaveTimer);
+  answerSaveTimer = setTimeout(saveAnswersToServer, 400);
+}
+
+function saveAnswersToServer() {
+  if (!currentSession || isSubmitting) return;
   fetch(`/api/sessions/${currentSession.id}/answers`, {
     method: 'POST',
     headers: {
@@ -474,6 +482,9 @@ async function resumeSession(cached) {
         'x-session-token': cached.studentToken || ''
       }
     });
+    if (!res.ok && res.status !== 401 && res.status !== 404) {
+      throw new Error('сервер тимчасово недоступний, спробуйте ще раз');
+    }
     if (!res.ok) {
       localStorage.removeItem('secure_exam_active_session');
       showToast('Сесію на сервері не знайдено або вже завершено.', 'warning');
@@ -505,10 +516,7 @@ async function resumeSession(cached) {
     trustScore = state.trustScore !== undefined ? state.trustScore : 100;
     updateTrustScore(trustScore);
 
-    const pausedMs = Number(state.totalPausedMs || 0);
-    const elapsedSeconds = Math.max(0, Math.floor((Date.now() - state.startedAt - pausedMs) / 1000));
-    const totalSeconds = (currentTest.durationMinutes || 15) * 60;
-    const remainingSecs = totalSeconds - elapsedSeconds;
+    const remainingSecs = getRemainingSeconds(state);
     if (remainingSecs <= 0) {
       testSecondsRemaining = 0;
       updateTimerDisplay();
@@ -984,7 +992,6 @@ startTestBtn.addEventListener('click', async () => {
         avatar: getStudentAvatar(),
         resumeSessionId,
         studentToken: resumeSessionToken,
-        proctorBypassed: isDebugMode,
         clientInfo: {
           isMobile,
           userAgent: navigator.userAgent,
@@ -1002,6 +1009,9 @@ startTestBtn.addEventListener('click', async () => {
     if (currentSession.questions && currentSession.questions.length > 0) {
       currentTest.questions = currentSession.questions;
     }
+    if (currentSession.durationMinutes) {
+      currentTest.durationMinutes = currentSession.durationMinutes;
+    }
 
     if (currentSession.partialAnswers) {
       userAnswers = { ...userAnswers, ...currentSession.partialAnswers };
@@ -1013,10 +1023,7 @@ startTestBtn.addEventListener('click', async () => {
     }
 
     if (currentSession.isResumed && currentSession.startedAt) {
-      const pausedMs = Number(currentSession.totalPausedMs || 0);
-      const elapsedSeconds = Math.max(0, Math.floor((Date.now() - currentSession.startedAt - pausedMs) / 1000));
-      const totalSeconds = (currentTest.durationMinutes || 15) * 60;
-      testSecondsRemaining = Math.max(1, totalSeconds - elapsedSeconds);
+      testSecondsRemaining = Math.max(1, getRemainingSeconds(currentSession));
     }
 
     proctor = new ProctorEngine({
@@ -1105,12 +1112,49 @@ function initTestUI(isResuming = false) {
   renderQuestion(currentQuestionIndex || 0);
 }
 
+function formatScore(item) {
+  return `${Math.round((item.rawScore || 0) * 100) / 100} з ${item.maxScore ?? item.totalQuestions ?? 0}`;
+}
+
+// Uses the server clock: the clock on the student's device may be wrong.
+function getRemainingSeconds(state) {
+  const now = state.serverNow || Date.now();
+  const elapsed = Math.max(0, Math.floor((now - state.startedAt - Number(state.totalPausedMs || 0)) / 1000));
+  return (state.durationMinutes || currentTest.durationMinutes || 15) * 60 - elapsed;
+}
+
+let isSyncingTimer = false;
+async function syncTestTimer(missedSeconds = 0) {
+  if (isSyncingTimer || isSubmitting || !currentSession || !currentTest) return;
+  isSyncingTimer = true;
+  try {
+    const res = await fetch(`/api/sessions/${currentSession.id}/state`, {
+      headers: { 'x-session-token': currentSession.studentToken || '' }
+    });
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    const state = await res.json();
+    if (state.durationMinutes) currentTest.durationMinutes = state.durationMinutes;
+    testSecondsRemaining = Math.max(0, getRemainingSeconds(state));
+  } catch {
+    testSecondsRemaining = Math.max(0, testSecondsRemaining - missedSeconds);
+  } finally {
+    isSyncingTimer = false;
+  }
+  updateTimerDisplay();
+}
+window.syncTestTimer = syncTestTimer;
+
 function startTimer() {
   if (testTimer) clearInterval(testTimer);
   updateTimerDisplay();
 
+  let lastTick = Date.now();
   testTimer = setInterval(() => {
+    const gap = Math.round((Date.now() - lastTick) / 1000);
+    lastTick = Date.now();
     testSecondsRemaining--;
+    // Browsers stop timers while the phone is locked or the tab is in the background.
+    if (gap > 5) syncTestTimer(gap - 1);
     updateTimerDisplay();
 
     if (testSecondsRemaining <= 0) {
@@ -1274,7 +1318,8 @@ function renderQuestion(index, direction = 'right') {
     proctor.sendProgress(index + 1, currentTest.questions.length);
   }
 
-  questionCounterBadge.textContent = `Питання ${index + 1} з ${currentTest.questions.length}`;
+  const pointsNote = currentTest.questions.some(q => q.points > 1) ? ` • ${question.points || 1} б.` : '';
+  questionCounterBadge.textContent = `Питання ${index + 1} з ${currentTest.questions.length}${pointsNote}`;
   const progressPercent = ((index + 1) / currentTest.questions.length) * 100;
   questionProgressFill.style.width = `${progressPercent}%`;
 
@@ -2053,9 +2098,6 @@ function closeSummaryModal() {
   if (summarySubmitModal) {
     summarySubmitModal.classList.add('hidden');
   }
-  if (proctor) {
-    proctor.isCompleted = false;
-  }
 }
 
 if (summaryBackBtn) {
@@ -2085,10 +2127,7 @@ window.addEventListener('keydown', (e) => {
   }
 });
 
-submitTestBtn.addEventListener('click', () => {
-  if (proctor) proctor.isCompleted = true;
-  openSummaryModal();
-});
+submitTestBtn.addEventListener('click', openSummaryModal);
 
 let isSubmitting = false;
 async function submitTest() {
@@ -2131,7 +2170,12 @@ async function submitTest() {
       })
     });
 
-    const result = await response.json();
+    const result = await response.json().catch(() => ({}));
+    if (!response.ok) {
+      const error = new Error(result.error || `HTTP ${response.status}`);
+      error.status = response.status;
+      throw error;
+    }
     localStorage.removeItem('secure_exam_active_session');
     if (proctor) proctor.destroy();
 
@@ -2139,6 +2183,15 @@ async function submitTest() {
   } catch (err) {
     console.error(err);
     isSubmitting = false;
+    userAnswers = answersToSend;
+    currentQuestionStartTime = Date.now();
+    if (testSecondsRemaining > 0) {
+      // The test goes on, so the timer and the monitoring must go on too.
+      if (proctor) proctor.isCompleted = false;
+      startTimer();
+    } else if (!err.status || err.status >= 500) {
+      setTimeout(submitTest, 5000);
+    }
     if (submitTestBtn) {
       submitTestBtn.disabled = false;
       submitTestBtn.textContent = 'Здати тест';
@@ -2238,75 +2291,7 @@ function hideFatalOverlay() {
   if (el) el.remove();
 }
 
-function showResults(result, questionsSnapshot = [], timings = {}) {
-  testScreen.classList.add('hidden');
-  resultScreen.classList.remove('hidden');
-
-  document.getElementById('resultStudentName').textContent = currentSession.studentName;
-  const s12 = result.score12 !== undefined ? result.score12 : (result.totalQuestions > 0 ? Math.min(12, Math.max(1, Math.round((result.rawScore / result.totalQuestions) * 12))) : 1);
-  const score12El = document.getElementById('resultScore12');
-  const trustEl = document.getElementById('resultTrustScore');
-
-  function animateCounter(el, from, to, suffix, duration = 800) {
-    if (!el) return;
-    const start = performance.now();
-    el.classList.add('result-count-anim');
-    const step = (now) => {
-      const t = Math.min(1, (now - start) / duration);
-      const eased = 1 - Math.pow(1 - t, 3);
-      const val = Math.round(from + (to - from) * eased);
-      el.textContent = val + suffix;
-      if (t < 1) requestAnimationFrame(step);
-    };
-    requestAnimationFrame(step);
-  }
-
-  animateCounter(score12El, 0, s12, ' / 12');
-  animateCounter(trustEl, 0, result.trustScore, '%');
-  document.getElementById('resultScorePercent').textContent = `(${result.scorePercentage}%)`;
-  document.getElementById('resultRawScore').textContent = `${result.rawScore} з ${result.totalQuestions} правильних`;
-
-  if (s12 >= 10) {
-    const colors = ['#6366f1','#a78bfa','#f472b6','#34d399','#fbbf24','#60a5fa'];
-    for (let i = 0; i < 80; i++) {
-      setTimeout(() => {
-        const p = document.createElement('div');
-        p.className = 'confetti-piece';
-        p.style.left = Math.random() * 100 + 'vw';
-        p.style.top = '-12px';
-        p.style.background = colors[Math.floor(Math.random() * colors.length)];
-        p.style.animationDuration = (1.8 + Math.random() * 2) + 's';
-        p.style.animationDelay = '0s';
-        p.style.borderRadius = Math.random() > 0.5 ? '50%' : '2px';
-        document.body.appendChild(p);
-        setTimeout(() => p.remove(), 4000);
-      }, i * 35);
-    }
-  }
-
-  const verdictBadge = document.getElementById('resultVerdictBadge');
-  const verdictReason = document.getElementById('resultVerdictReason');
-
-  if (result.finalVerdict) {
-    verdictReason.textContent = result.finalVerdict.reason;
-    if (result.finalVerdict.decision === 'ANNULLED_SPLIT_SCREEN') {
-      verdictBadge.className = 'tag-badge danger';
-      verdictBadge.textContent = 'Анульовано (Split Screen)';
-    } else if (result.finalVerdict.decision === 'PERFECT_INTEGRITY') {
-      verdictBadge.className = 'tag-badge approved';
-      verdictBadge.textContent = '100% Доброчесність';
-    } else if (result.finalVerdict.decision === 'APPROVED_WITH_NETWORK_NOTICES') {
-      verdictBadge.className = 'tag-badge approved';
-      verdictBadge.textContent = 'Схвалено (мережеві перебої)';
-    } else if (result.finalVerdict.decision === 'REVIEW_REQUIRED') {
-      verdictBadge.className = 'tag-badge warning';
-      verdictBadge.textContent = 'Потребує перевірки';
-    } else {
-      verdictBadge.className = 'tag-badge danger';
-      verdictBadge.textContent = 'Анульовано / Списування';
-    }
-  }
-
+function renderAnswerReview(result, questionsSnapshot, timings) {
   const questionsListEl = document.getElementById('resultQuestionsList');
   if (questionsListEl) {
     questionsListEl.innerHTML = '';
@@ -2320,9 +2305,11 @@ function showResults(result, questionsSnapshot = [], timings = {}) {
     if (!result.answerReviewAvailable) {
       const message = document.createElement('div');
       message.className = 'result-review-empty';
-      message.textContent = 'Перегляд помилок недоступний для цієї сесії.';
+      message.textContent = result.answerReviewHidden
+        ? 'Викладач ще не відкрив правильні відповіді. Вони з\'являться тут, щойно він це дозволить.'
+        : 'Перегляд помилок недоступний для цієї сесії.';
       questionsListEl.appendChild(message);
-      if (mistakeCountBadge) mistakeCountBadge.textContent = 'Перевірка недоступна';
+      if (mistakeCountBadge) mistakeCountBadge.textContent = result.answerReviewHidden ? 'Приховано викладачем' : 'Перевірка недоступна';
     } else if (mistakes.length === 0) {
       const message = document.createElement('div');
       message.className = 'result-review-empty result-review-success';
@@ -2389,6 +2376,9 @@ function showResults(result, questionsSnapshot = [], timings = {}) {
         if (uVals.length > 0) {
           userChoiceText = uVals.join(' | ');
         }
+        if (Array.isArray(ansInfo?.correctAnswer)) {
+          correctChoiceText = ansInfo.correctAnswer.join(' | ');
+        }
       } else if (q.type === 'true_false') {
         const tfLabels = ['Неправда', 'Правда'];
         const uIdx = ansInfo ? ansInfo.userAnswer : undefined;
@@ -2420,7 +2410,7 @@ function showResults(result, questionsSnapshot = [], timings = {}) {
         <div style="font-size: 12px; color: var(--text-muted); display: flex; flex-direction: column; gap: 4px;">
           <div style="display: flex; justify-content: space-between; flex-wrap: wrap; gap: 6px;">
             <span>Ваша відповідь: <strong style="color: ${isCorrect ? 'var(--accent-green)' : 'var(--accent-red)'};">${escapeHtml(userChoiceText)}</strong></span>
-            <span style="display: inline-flex; align-items: center; gap: 4px;"><img src="/img/icons/timer.svg" class="pixel-icon inline" alt=""> ${qTime} сек</span>
+            <span style="display: inline-flex; align-items: center; gap: 4px;"><img src="/img/icons/timer.svg" class="pixel-icon inline" alt=""> ${qTime} сек • ${ansInfo.earnedPoints || 0} з ${ansInfo.maxPoints || 1} б.</span>
           </div>
           ${!isCorrect && correctChoiceText ? `<div style="font-size: 11px; color: var(--accent-green);">Правильна відповідь: <strong>${escapeHtml(correctChoiceText)}</strong></div>` : ''}
         </div>
@@ -2432,6 +2422,78 @@ function showResults(result, questionsSnapshot = [], timings = {}) {
       mistakeCountBadge.textContent = `Помилок: ${mistakes.length} з ${qList.length}`;
     }
   }
+}
+
+function showResults(result, questionsSnapshot = [], timings = {}) {
+  testScreen.classList.add('hidden');
+  resultScreen.classList.remove('hidden');
+
+  document.getElementById('resultStudentName').textContent = currentSession.studentName;
+  const s12 = result.score12 !== undefined ? result.score12 : (result.totalQuestions > 0 ? Math.min(12, Math.max(1, Math.round((result.rawScore / result.totalQuestions) * 12))) : 1);
+  const score12El = document.getElementById('resultScore12');
+  const trustEl = document.getElementById('resultTrustScore');
+
+  function animateCounter(el, from, to, suffix, duration = 800) {
+    if (!el) return;
+    const start = performance.now();
+    el.classList.add('result-count-anim');
+    const step = (now) => {
+      const t = Math.min(1, (now - start) / duration);
+      const eased = 1 - Math.pow(1 - t, 3);
+      const val = Math.round(from + (to - from) * eased);
+      el.textContent = val + suffix;
+      if (t < 1) requestAnimationFrame(step);
+    };
+    requestAnimationFrame(step);
+  }
+
+  animateCounter(score12El, 0, s12, ' / 12');
+  animateCounter(trustEl, 0, result.trustScore, '%');
+  document.getElementById('resultScorePercent').textContent = `(${result.scorePercentage}%)`;
+  document.getElementById('resultRawScore').textContent = `${formatScore(result)} балів`;
+
+  if (s12 >= 10) {
+    const colors = ['#6366f1','#a78bfa','#f472b6','#34d399','#fbbf24','#60a5fa'];
+    for (let i = 0; i < 80; i++) {
+      setTimeout(() => {
+        const p = document.createElement('div');
+        p.className = 'confetti-piece';
+        p.style.left = Math.random() * 100 + 'vw';
+        p.style.top = '-12px';
+        p.style.background = colors[Math.floor(Math.random() * colors.length)];
+        p.style.animationDuration = (1.8 + Math.random() * 2) + 's';
+        p.style.animationDelay = '0s';
+        p.style.borderRadius = Math.random() > 0.5 ? '50%' : '2px';
+        document.body.appendChild(p);
+        setTimeout(() => p.remove(), 4000);
+      }, i * 35);
+    }
+  }
+
+  const verdictBadge = document.getElementById('resultVerdictBadge');
+  const verdictReason = document.getElementById('resultVerdictReason');
+
+  if (result.finalVerdict) {
+    verdictReason.textContent = result.finalVerdict.reason;
+    if (result.finalVerdict.decision === 'ANNULLED_SPLIT_SCREEN') {
+      verdictBadge.className = 'tag-badge danger';
+      verdictBadge.textContent = 'Анульовано (Split Screen)';
+    } else if (result.finalVerdict.decision === 'PERFECT_INTEGRITY') {
+      verdictBadge.className = 'tag-badge approved';
+      verdictBadge.textContent = '100% Доброчесність';
+    } else if (result.finalVerdict.decision === 'APPROVED_WITH_NETWORK_NOTICES') {
+      verdictBadge.className = 'tag-badge approved';
+      verdictBadge.textContent = 'Схвалено (мережеві перебої)';
+    } else if (result.finalVerdict.decision === 'REVIEW_REQUIRED') {
+      verdictBadge.className = 'tag-badge warning';
+      verdictBadge.textContent = 'Потребує перевірки';
+    } else {
+      verdictBadge.className = 'tag-badge danger';
+      verdictBadge.textContent = 'Анульовано / Списування';
+    }
+  }
+
+  renderAnswerReview(result, questionsSnapshot, timings);
 
   loadLeaderboardUI(currentSession.testId || selectedTestId, currentSession.id);
 
@@ -2446,6 +2508,7 @@ function showResults(result, questionsSnapshot = [], timings = {}) {
   }
   if (window._retakePollTimer) clearInterval(window._retakePollTimer);
   if (currentSession && currentSession.id) {
+    let reviewShown = !!result.answerReviewAvailable;
     const checkRetake = async () => {
       try {
         const r = await fetch(`/api/sessions/${encodeURIComponent(currentSession.id)}/retake-status?studentToken=${encodeURIComponent(currentSession.studentToken || '')}`, {
@@ -2455,6 +2518,10 @@ function showResults(result, questionsSnapshot = [], timings = {}) {
           const st = await r.json();
           if (st.retakeAllowed && retakeBanner) {
             retakeBanner.classList.remove('hidden');
+          }
+          if (!!st.answerReviewAvailable !== reviewShown) {
+            reviewShown = !!st.answerReviewAvailable;
+            renderAnswerReview(st, questionsSnapshot, timings);
           }
         }
       } catch {}
@@ -2577,7 +2644,7 @@ async function loadLeaderboardUI(testId, mySessionId) {
           <td>${escapeHtml(item.studentName)}${isMe ? ' <span class="tag-badge approved" style="font-size: 9px; padding: 1px 5px;">Ви</span>' : ''}</td>
           <td>${escapeHtml(item.studentId || '—')}</td>
           <td style="color: var(--accent-blue); font-weight: 800;">${item.score12} / 12</td>
-          <td>${item.rawScore}/${item.totalQuestions} (${item.scorePercentage}%)</td>
+          <td>${formatScore(item)} (${item.scorePercentage}%)</td>
           <td><span class="tag-badge ${item.trustScore >= 70 ? 'approved' : 'warning'}" style="font-size: 10px;">${item.trustScore}%</span></td>
           <td style="color: var(--text-muted);">${durStr}</td>
         `;
@@ -2618,9 +2685,8 @@ async function loadLeaderboardUI(testId, mySessionId) {
 
 
 function escapeHtml(text) {
-  const div = document.createElement('div');
-  div.textContent = text || '';
-  return div.innerHTML;
+  const escapes = { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' };
+  return String(text || '').replace(/[&<>"']/g, ch => escapes[ch]);
 }
 
 window.showTeacherWarning = function(message, level) {

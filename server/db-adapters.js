@@ -3,12 +3,16 @@ import {
   generateSecureId,
   parseNumericInput,
   calculate12Scale,
+  questionPoints,
+  getMaxScore,
   generateDefaultAvatar,
   buildDefaultDemoTest,
   normalizeQuestionData,
   buildSessionQuestions,
   computeFinalVerdict,
   evaluateTestSubmission,
+  isSessionFinalized,
+  sanitizeIncident,
   buildLeaderboardList,
   buildTestAnalytics
 } from './database.js';
@@ -274,6 +278,19 @@ export class PostgresDatabaseAdapter extends DatabaseAdapter {
     return !!res.rows[0]?.value?.enabled;
   }
 
+  async getShowCorrectAnswers() {
+    const res = await this.pool.query("SELECT value FROM app_settings WHERE key = 'showCorrectAnswers'");
+    return res.rows[0]?.value?.enabled === true;
+  }
+
+  async setShowCorrectAnswers(val) {
+    await this.pool.query(
+      `INSERT INTO app_settings (key, value) VALUES ('showCorrectAnswers', $1)
+       ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value`,
+      [JSON.stringify({ enabled: !!val })]
+    );
+  }
+
   async setLiteMode(val) {
     await this.pool.query(
       `INSERT INTO app_settings (key, value) VALUES ('liteMode', $1)
@@ -365,15 +382,19 @@ export class PostgresDatabaseAdapter extends DatabaseAdapter {
       hotspotTarget: questionData.hotspotTarget !== undefined ? questionData.hotspotTarget : (current.hotspotTarget || null),
       correct: questionData.correct !== undefined ? questionData.correct : current.correct,
       correctKeywords: questionData.correctKeywords !== undefined ? questionData.correctKeywords : (current.correctKeywords || []),
-      points: questionData.points !== undefined ? Math.max(1, parseInt(questionData.points, 10) || 1) : (current.points || 1),
+      points: questionPoints(questionData.points !== undefined ? questionData : current),
       explanation: questionData.explanation !== undefined ? String(questionData.explanation || '').trim() : (current.explanation || ''),
       timeLimitSeconds: questionData.timeLimitSeconds !== undefined ? parseInt(questionData.timeLimitSeconds, 10) : current.timeLimitSeconds
     };
+    if (questionData.useAiGrading !== undefined) updated.useAiGrading = !!questionData.useAiGrading;
     if (type === 'numeric') {
       const targetNum = parseNumericInput(updated.correct);
       const tolSource = questionData.numericTolerance !== undefined ? questionData.numericTolerance : current.numericTolerance;
       updated.correct = targetNum !== null ? targetNum : 0;
       updated.numericTolerance = Math.max(0, Math.abs(parseNumericInput(tolSource) ?? 0));
+      updated.numericToleranceEnabled = questionData.numericToleranceEnabled !== undefined
+        ? !!questionData.numericToleranceEnabled
+        : updated.numericTolerance > 0;
     }
     test.questions[idx] = updated;
     await this.saveTest(test);
@@ -478,7 +499,7 @@ export class PostgresDatabaseAdapter extends DatabaseAdapter {
     return mapSessionRow(res.rows[0]);
   }
 
-  async setSessionPaused(sessionId, paused, message = '') {
+  async setSessionPaused(sessionId, paused, message = '', creditUntil = Date.now()) {
     const session = await this.getSession(sessionId);
     if (!session) return null;
     if (paused) {
@@ -492,7 +513,7 @@ export class PostgresDatabaseAdapter extends DatabaseAdapter {
     } else {
       let totalPausedMs = session.totalPausedMs || 0;
       if (session.isPaused && session.pausedAt) {
-        totalPausedMs += Math.max(0, Date.now() - session.pausedAt);
+        totalPausedMs += Math.max(0, creditUntil - session.pausedAt);
       }
       const res = await this.pool.query(
         `UPDATE sessions SET is_paused = FALSE, paused_at = NULL, pause_message = '', total_paused_ms = $1 WHERE id = $2 RETURNING *`,
@@ -502,9 +523,19 @@ export class PostgresDatabaseAdapter extends DatabaseAdapter {
     }
   }
 
-  async logIncident(sessionId, incident) {
+  async creditPausedTime(creditsBySessionId) {
+    for (const [sessionId, ms] of Object.entries(creditsBySessionId)) {
+      await this.pool.query(
+        `UPDATE sessions SET total_paused_ms = COALESCE(total_paused_ms, 0) + $1 WHERE id = $2 AND status = 'in_progress'`,
+        [Math.round(ms), sessionId]
+      );
+    }
+  }
+
+  async logIncident(sessionId, rawIncident) {
     const session = await this.getSession(sessionId);
     if (!session) return null;
+    const incident = sanitizeIncident(rawIncident);
 
     const id = generateSecureId('inc_', 6);
     const now = Date.now();
@@ -579,6 +610,7 @@ export class PostgresDatabaseAdapter extends DatabaseAdapter {
   async submitTest(sessionId, submission) {
     const session = await this.getSession(sessionId);
     if (!session) return null;
+    if (isSessionFinalized(session)) return session;
 
     const test = await this.getTest(session.testId);
     const incidents = await this.getSessionIncidents(sessionId);
@@ -605,7 +637,7 @@ export class PostgresDatabaseAdapter extends DatabaseAdapter {
         paused_at = NULL,
         pause_message = '',
         total_paused_ms = $11
-       WHERE id = $12`,
+       WHERE id = $12 AND (status = 'in_progress' OR submitted_at IS NULL)`,
       [
         result.status,
         result.submittedAt,
@@ -633,7 +665,7 @@ export class PostgresDatabaseAdapter extends DatabaseAdapter {
     const scorePercentage = payload.scorePercentage !== undefined ? payload.scorePercentage : session.scorePercentage;
     const nextScore12 = session.score12ManualOverride
       ? session.score12
-      : calculate12Scale(rawScore || 0, session.totalQuestions || 0);
+      : calculate12Scale(rawScore || 0, getMaxScore(session));
     await this.pool.query(
       `UPDATE sessions SET answers = $1, raw_score = $2, score_percentage = $3, score12 = $4 WHERE id = $5`,
       [JSON.stringify(answers), rawScore, scorePercentage, nextScore12, sessionId]

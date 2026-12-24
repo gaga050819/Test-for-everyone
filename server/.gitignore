@@ -4,5 +4,9 @@ node_modules/
 !.env.example
 admin_secret.json
 backups/
+data.json.bak
+data.json.tmp
+data.json.corrupt-*
 
 ssl/
+data.json

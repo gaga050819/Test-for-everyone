@@ -1,17 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" width="64" height="64">
-  <defs>
-    <linearGradient id="padGrad" x1="0%" y1="0%" x2="0%" y2="100%">
-      <stop offset="0%" stop-color="#6366f1"/>
-      <stop offset="100%" stop-color="#4338ca"/>
-    </linearGradient>
-  </defs>
-  <path d="M16 19 C10 19 5 26 5 36 C5 49 11 57 18 57 C23 57 26 51 32 51 C38 51 41 57 46 57 C53 57 59 49 59 36 C59 26 54 19 48 19 C42 19 38 22 32 22 C26 22 22 19 16 19 Z" fill="url(#padGrad)"/>
-  <rect x="18" y="29" width="4.5" height="13" rx="1.8" fill="#1e1b4b"/>
-  <rect x="13.8" y="33.2" width="13" height="4.5" rx="1.8" fill="#1e1b4b"/>
-  <circle cx="42" cy="31" r="2.5" fill="#ef4444"/>
-  <circle cx="47" cy="35.5" r="2.5" fill="#22c55e"/>
-  <circle cx="37" cy="35.5" r="2.5" fill="#38bdf8"/>
-  <circle cx="42" cy="40" r="2.5" fill="#facc15"/>
-  <circle cx="25" cy="43" r="4" fill="#312e81"/>
-  <circle cx="39" cy="43" r="4" fill="#312e81"/>
+  <defs><linearGradient id="g" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#8f7bff"/><stop offset="1" stop-color="#5a3fd6"/></linearGradient><g id="s"><path d="M18 16C10 16 4 28 4 42C4 50 7 54 12 54C18 54 21 45 26 45H38C43 45 46 54 52 54C57 54 60 50 60 42C60 28 54 16 46 16C42 16 41 18 38 18H26C23 18 22 16 18 16Z"/></g></defs>
+  <use href="#s" fill="#fff" stroke="#fff" stroke-width="8" stroke-linejoin="round"/>
+  <use href="#s" fill="#2b2140" stroke="#2b2140" stroke-width="4" stroke-linejoin="round"/>
+  <path d="M18 16C10 16 4 28 4 42C4 50 7 54 12 54C18 54 21 45 26 45H38C43 45 46 54 52 54C57 54 60 50 60 42C60 28 54 16 46 16C42 16 41 18 38 18H26C23 18 22 16 18 16Z" fill="url(#g)"/><path d="M11 27Q13.5 21 18 20.5" fill="none" stroke="#cfc6ff" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/><path d="M16 25H22V29H26V35H22V39H16V35H12V29H16Z" fill="#fff"/><circle cx="45" cy="25" r="3.7" fill="#ffc233"/><circle cx="51" cy="31.5" r="3.7" fill="#ff5470"/><circle cx="39" cy="31.5" r="3.7" fill="#4fc9f5"/><circle cx="45" cy="38" r="3.7" fill="#4ade80"/><rect x="29" y="25" width="6" height="3" rx="1.5" fill="#2b2140"/>
 </svg>

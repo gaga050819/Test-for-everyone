@@ -1,17 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" width="64" height="64">
-  <defs>
-    <linearGradient id="starGrad" x1="0%" y1="0%" x2="0%" y2="100%">
-      <stop offset="0%" stop-color="#fde047"/>
-      <stop offset="100%" stop-color="#f59e0b"/>
-    </linearGradient>
-  </defs>
-  <polygon points="32,4 40,22 60,23 44,36 49,56 32,44 15,56 20,36 4,23 24,22" fill="#d97706"/>
-  <polygon points="32,7 39,23 56,24 42,35 46,52 32,42 18,52 22,35 8,24 25,23" fill="url(#starGrad)"/>
-  <circle cx="26" cy="31" r="3" fill="#1e293b"/>
-  <circle cx="38" cy="31" r="3" fill="#1e293b"/>
-  <circle cx="27.2" cy="29.8" r="1.1" fill="#ffffff"/>
-  <circle cx="39.2" cy="29.8" r="1.1" fill="#ffffff"/>
-  <path d="M28 36 Q32 40 36 36" stroke="#1e293b" stroke-width="1.8" fill="none" stroke-linecap="round"/>
-  <ellipse cx="20" cy="35" rx="3" ry="1.8" fill="#fb7185" opacity="0.8"/>
-  <ellipse cx="44" cy="35" rx="3" ry="1.8" fill="#fb7185" opacity="0.8"/>
+  <defs><linearGradient id="g" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#ffe45c"/><stop offset="1" stop-color="#ffb01f"/></linearGradient><g id="s"><polygon points="32,7 41.1,22 58.2,26 46.7,39.3 48.2,56.7 32,50 15.8,56.7 17.3,39.3 5.8,26 22.9,22"/></g></defs>
+  <use href="#s" fill="#fff" stroke="#fff" stroke-width="8" stroke-linejoin="round"/>
+  <use href="#s" fill="#2b2140" stroke="#2b2140" stroke-width="4" stroke-linejoin="round"/>
+  <polygon points="32,7 41.1,22 58.2,26 46.7,39.3 48.2,56.7 32,50 15.8,56.7 17.3,39.3 5.8,26 22.9,22" fill="url(#g)" stroke="url(#g)" stroke-width="1.5" stroke-linejoin="round"/><path d="M27.5 21L31 13" fill="none" stroke="#fff6c2" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"/><ellipse cx="25.5" cy="32" rx="3.7" ry="4.5" fill="#2b2140"/><circle cx="26.7" cy="30.3" r="1.5" fill="#fff"/><ellipse cx="38.5" cy="32" rx="3.7" ry="4.5" fill="#2b2140"/><circle cx="39.7" cy="30.3" r="1.5" fill="#fff"/><ellipse cx="20" cy="38" rx="3.4" ry="2.1" fill="#ff6f61" opacity=".65"/><ellipse cx="44" cy="38" rx="3.4" ry="2.1" fill="#ff6f61" opacity=".65"/><path d="M28 38Q32 42 36 38" fill="none" stroke="#2b2140" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
 </svg>

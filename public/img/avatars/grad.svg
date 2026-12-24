@@ -1,13 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" width="64" height="64">
-  <defs>
-    <linearGradient id="capGrad" x1="0%" y1="0%" x2="0%" y2="100%">
-      <stop offset="0%" stop-color="#334155"/>
-      <stop offset="100%" stop-color="#0f172a"/>
-    </linearGradient>
-  </defs>
-  <polygon points="32,13 60,25 32,37 4,25" fill="url(#capGrad)"/>
-  <path d="M17 31 L17 44 C17 50 32 54 32 54 C32 54 47 50 47 44 L47 31" fill="#1e293b"/>
-  <circle cx="32" cy="25" r="3.5" fill="#facc15"/>
-  <path d="M32 25 Q48 27 52 38" stroke="#facc15" stroke-width="2.8" fill="none" stroke-linecap="round"/>
-  <rect x="50" y="38" width="4.5" height="9" rx="2" fill="#f59e0b"/>
+  <defs><linearGradient id="g" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#6a5be0"/><stop offset="1" stop-color="#4030a8"/></linearGradient><g id="s"><path d="M32 10L60 24L32 38L4 24Z"/><path d="M16 28V44C16 50 24 54 32 54C40 54 48 50 48 44V28Z"/><path d="M50 28H55V42H57V52H48V42H50Z"/></g></defs>
+  <use href="#s" fill="#fff" stroke="#fff" stroke-width="8" stroke-linejoin="round"/>
+  <use href="#s" fill="#2b2140" stroke="#2b2140" stroke-width="4" stroke-linejoin="round"/>
+  <path d="M16 28V44C16 50 24 54 32 54C40 54 48 50 48 44V28Z" fill="#33258c"/><path d="M32 10L60 24L32 38L4 24Z" fill="url(#g)" stroke="#2b2140" stroke-width="2" stroke-linejoin="round"/><path d="M12 24L32 14" fill="none" stroke="#b3a8ff" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/><path d="M32 24L52.5 29V42" fill="none" stroke="#ffc233" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/><circle cx="32" cy="24" r="3" fill="#ffc233"/><path d="M50 41H55L57 52H48Z" fill="#ffab14"/>
 </svg>

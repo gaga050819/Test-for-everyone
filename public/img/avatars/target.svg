@@ -1,16 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" width="64" height="64">
-  <defs>
-    <radialGradient id="targetRed" cx="35%" cy="35%" r="65%">
-      <stop offset="0%" stop-color="#f87171"/>
-      <stop offset="100%" stop-color="#dc2626"/>
-    </radialGradient>
-  </defs>
-  <circle cx="32" cy="32" r="24" fill="url(#targetRed)"/>
-  <circle cx="32" cy="32" r="18" fill="#ffffff"/>
-  <circle cx="32" cy="32" r="12" fill="url(#targetRed)"/>
-  <circle cx="32" cy="32" r="6" fill="#ffffff"/>
-  <circle cx="32" cy="32" r="3.2" fill="#fbbf24"/>
-  <path d="M49 11 L33 27" stroke="#f59e0b" stroke-width="3.5" stroke-linecap="round"/>
-  <polygon points="32,32 38,26 34,22" fill="#b45309"/>
-  <polygon points="53,7 46,14 49,17 56,10" fill="#38bdf8"/>
+  <defs><linearGradient id="g" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#ff6275"/><stop offset="1" stop-color="#e52b45"/></linearGradient><g id="s"><circle cx="30" cy="34" r="24.5"/><path d="M47 9L49 15L55 17L49 23L42 22L41 15Z"/></g></defs>
+  <use href="#s" fill="#fff" stroke="#fff" stroke-width="8" stroke-linejoin="round"/>
+  <use href="#s" fill="#2b2140" stroke="#2b2140" stroke-width="4" stroke-linejoin="round"/>
+  <circle cx="30" cy="34" r="24.5" fill="url(#g)"/><circle cx="30" cy="34" r="18" fill="#fff"/><circle cx="30" cy="34" r="11.5" fill="url(#g)"/><circle cx="30" cy="34" r="5" fill="#fff"/><path d="M30 34L46 18" fill="none" stroke="#2b2140" stroke-width="5.5" stroke-linecap="round" stroke-linejoin="round"/><path d="M30 34L46 18" fill="none" stroke="#ffc233" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/><path d="M47 9L49 15L55 17L49 23L42 22L41 15Z" fill="#3cb8f5" stroke="#2b2140" stroke-width="2" stroke-linejoin="round"/>
 </svg>

@@ -1,13 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" width="64" height="64">
-  <defs>
-    <radialGradient id="appleRed" cx="35%" cy="30%" r="70%">
-      <stop offset="0%" stop-color="#f87171"/>
-      <stop offset="40%" stop-color="#ef4444"/>
-      <stop offset="100%" stop-color="#991b1b"/>
-    </radialGradient>
-  </defs>
-  <path d="M32 17 C30 9 35 5 37 3" stroke="#78350f" stroke-width="3.5" stroke-linecap="round" fill="none"/>
-  <path d="M36 9 C43 5 50 7 50 7 C50 7 50 14 43 16 C36 18 36 9 36 9 Z" fill="#22c55e"/>
-  <path d="M32 19 C23 13 10 17 8 29 C6 44 19 57 32 57 C45 57 58 44 56 29 C54 17 41 13 32 19 Z" fill="url(#appleRed)"/>
-  <path d="M15 27 C15 22 21 19 26 19" stroke="#fca5a5" stroke-width="2.5" stroke-linecap="round" fill="none" opacity="0.7"/>
+  <defs><linearGradient id="g" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#ff6a6a"/><stop offset="1" stop-color="#e02a45"/></linearGradient><g id="s"><path d="M32 20C26 15 8 14 7 33C6 47 17 59 25 58C28 58 30 56.5 32 56.5C34 56.5 36 58 39 58C47 59 58 47 57 33C56 14 38 15 32 20Z"/><path d="M34 13C35 6 43 4 50 6C49 13 42 17 34 13Z"/><path d="M30 20L29 9L33 8L34 20Z"/></g></defs>
+  <use href="#s" fill="#fff" stroke="#fff" stroke-width="8" stroke-linejoin="round"/>
+  <use href="#s" fill="#2b2140" stroke="#2b2140" stroke-width="4" stroke-linejoin="round"/>
+  <path d="M30 21L29 9L33 8L34 21Z" fill="#8a4a22"/><path d="M34 13C35 6 43 4 50 6C49 13 42 17 34 13Z" fill="#4cc552"/><path d="M32 20C26 15 8 14 7 33C6 47 17 59 25 58C28 58 30 56.5 32 56.5C34 56.5 36 58 39 58C47 59 58 47 57 33C56 14 38 15 32 20Z" fill="url(#g)"/><path d="M13.5 32Q14 24.5 20 22.5" fill="none" stroke="#ffc2c2" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/><ellipse cx="23" cy="36" rx="3.7" ry="4.5" fill="#2b2140"/><circle cx="24.2" cy="34.3" r="1.5" fill="#fff"/><ellipse cx="41" cy="36" rx="3.7" ry="4.5" fill="#2b2140"/><circle cx="42.2" cy="34.3" r="1.5" fill="#fff"/><ellipse cx="16" cy="43" rx="3.4" ry="2.1" fill="#ffb0a8" opacity=".65"/><ellipse cx="48" cy="43" rx="3.4" ry="2.1" fill="#ffb0a8" opacity=".65"/><path d="M28 42.5Q32 46.5 36 42.5" fill="none" stroke="#2b2140" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
 </svg>

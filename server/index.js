@@ -8,7 +8,7 @@ import { WebSocketServer, WebSocket } from 'ws';
 import path from 'path';
 import { fileURLToPath } from 'url';
 import zlib from 'zlib';
-import { db, generateSecureId, parseNumericInput } from './database.js';
+import { db, generateSecureId, parseNumericInput, isSessionFinalized, generateDefaultAvatar, questionPoints, getMaxScore } from './database.js';
 import fs from 'fs';
 
 const __filename = fileURLToPath(import.meta.url);
@@ -247,13 +247,30 @@ async function getOrCreateSslCert() {
   }
 }
 
+// X-Forwarded-For can be sent by anyone, so it is read only when the request came through a known
+// proxy, and only its last entry (the one that proxy added) is used.
+function getClientIp(req) {
+  const peer = req.socket.remoteAddress || '127.0.0.1';
+  const onRender = Boolean(process.env.RENDER);
+  const viaLocalProxy = peer === '::1' || /^(::ffff:)?127\./.test(peer);
+  if (onRender && req.headers['cf-connecting-ip']) {
+    return String(req.headers['cf-connecting-ip']).trim();
+  }
+  if (onRender || viaLocalProxy || process.env.TRUST_PROXY === 'true') {
+    const chain = String(req.headers['x-forwarded-for'] || '').split(',').map(s => s.trim()).filter(Boolean);
+    if (chain.length > 0) return chain[chain.length - 1];
+  }
+  return peer;
+}
+
 const rateLimitBuckets = new Map();
 function createRateLimiter(options) {
   const windowMs = options.windowMs || 60000;
   const max = options.max || 120;
   const message = options.message || 'Забагато запитів. Зачекайте хвилину.';
   return (req, res, next) => {
-    const ip = req.headers['x-forwarded-for'] || req.socket.remoteAddress || '127.0.0.1';
+    if (options.skip && options.skip(req)) return next();
+    const ip = getClientIp(req);
     const key = `${options.prefix || 'rl'}:${ip}`;
     const now = Date.now();
     let record = rateLimitBuckets.get(key);
@@ -279,13 +296,28 @@ setInterval(() => {
   }
 }, 300000);
 
-const globalApiLimiter = createRateLimiter({ prefix: 'api', max: 180, windowMs: 60000 });
+// A whole class usually shares one public IP, so these limits are per classroom, not per student.
+const globalApiLimiter = createRateLimiter({ prefix: 'api', max: 3000, windowMs: 60000, skip: req => req.path === '/ping' });
+const pingLimiter = createRateLimiter({ prefix: 'ping', max: 3000, windowMs: 60000 });
 const loginLimiter = createRateLimiter({ prefix: 'login', max: 15, windowMs: 60000, message: 'Забагато спроб входу. Зачекайте 1 хвилину.' });
 const supportLimiter = createRateLimiter({ prefix: 'support', max: 20, windowMs: 60000 });
-const sessionStartLimiter = createRateLimiter({ prefix: 'ses_start', max: 35, windowMs: 60000 });
+const sessionStartLimiter = createRateLimiter({ prefix: 'ses_start', max: 120, windowMs: 60000 });
 const aiLimiter = createRateLimiter({ prefix: 'ai', max: 20, windowMs: 60000, message: 'Забагато AI-запитів. Зачекайте 1 хвилину.' });
 
 const app = express();
+
+// Express 4 ignores rejected promises, which would leave the browser waiting forever.
+for (const method of ['get', 'post', 'put', 'patch', 'delete']) {
+  const register = app[method].bind(app);
+  app[method] = (route, ...handlers) => register(route, ...handlers.map(handler => (req, res, next) => {
+    try {
+      const result = handler(req, res, next);
+      if (result && typeof result.catch === 'function') result.catch(next);
+    } catch (err) {
+      next(err);
+    }
+  }));
+}
 const server = http.createServer(app);
 let httpsServer = null;
 
@@ -487,10 +519,60 @@ function verifyStudentSessionToken(session, rawToken) {
   return constantTimeEqual(String(rawToken || '').trim(), String(session.studentToken));
 }
 
+const AVATAR_COLORS = ['#6366f1', '#3b82f6', '#10b981', '#f59e0b', '#ec4899', '#8b5cf6', '#06b6d4', '#ef4444'];
+const AVATAR_IMAGES = new Set(
+  fs.readdirSync(path.join(__dirname, '..', 'public', 'img', 'avatars'))
+    .filter(name => name.endsWith('.svg'))
+    .map(name => `/img/avatars/${name}`)
+);
+
+// The avatar is shown in the teacher's panel, so only known pictures and colors are accepted.
+function sanitizeAvatar(avatar, studentName) {
+  const fallback = generateDefaultAvatar(studentName);
+  if (!avatar || typeof avatar !== 'object') return fallback;
+  const color = AVATAR_COLORS.includes(avatar.color) ? avatar.color : fallback.color;
+  if (avatar.type === 'emoji' && AVATAR_IMAGES.has(avatar.value)) {
+    return { type: 'emoji', value: avatar.value, color };
+  }
+  return { ...fallback, color };
+}
+
+function toBoundedInt(value, max, fallback = 0) {
+  const num = Math.round(Number(value));
+  return Number.isFinite(num) ? Math.min(max, Math.max(0, num)) : fallback;
+}
+
+function sanitizeTimings(timings) {
+  if (!timings || typeof timings !== 'object') return {};
+  return Object.fromEntries(Object.entries(timings).map(([id, sec]) => [id, toBoundedInt(sec, 86400)]));
+}
+
+// Time the student lost to pauses so far, counting overlapping personal and global pauses once.
+function getPausedMs(session, now = Date.now()) {
+  const activeSince = [];
+  if (session.isPaused && session.pausedAt) activeSince.push(session.pausedAt);
+  if (globalExamPaused && globalPauseStartedAt) activeSince.push(Math.max(globalPauseStartedAt, session.startedAt));
+  const active = activeSince.length > 0 ? Math.max(0, now - Math.min(...activeSince)) : 0;
+  return (session.totalPausedMs || 0) + active;
+}
+
+function getSessionDurationMinutes(session, test) {
+  // session.durationMinutes already includes time added by the teacher.
+  if (session.durationMinutes) return session.durationMinutes;
+  return ((test && test.durationMinutes) || 15) + (session.extraTimeMinutes || 0);
+}
+
+const SUBMIT_GRACE_MS = 60000;
+
+function isSessionTimeUp(session, test) {
+  const usedMs = Date.now() - session.startedAt - getPausedMs(session);
+  return usedMs > getSessionDurationMinutes(session, test) * 60000 + SUBMIT_GRACE_MS;
+}
+
 function sanitizeSessionForAdmin(session) {
   if (!session) return null;
   const { studentToken, ...rest } = session;
-  return rest;
+  return { ...rest, maxScore: getMaxScore(session) };
 }
 
 wss.on('connection', (ws) => {
@@ -498,7 +580,13 @@ wss.on('connection', (ws) => {
   let boundSessionId = null;
   let isAuthenticated = false;
 
-  ws.on('message', async (rawMessage) => {
+  // One at a time: anything sent right after "register" must wait until it is finished.
+  let messageQueue = Promise.resolve();
+  ws.on('message', (rawMessage) => {
+    messageQueue = messageQueue.then(() => handleMessage(rawMessage));
+  });
+
+  const handleMessage = async (rawMessage) => {
     try {
       const message = JSON.parse(rawMessage.toString());
 
@@ -592,6 +680,9 @@ wss.on('connection', (ws) => {
               ? (sess.pauseMessage || 'Ваш екзамен тимчасово призупинено викладачем')
               : 'Екзамен тимчасово зупинений викладачем'
           }));
+        } else {
+          // The pause may have ended while this student was offline.
+          ws.send(JSON.stringify({ type: 'exam_resumed', scope: 'sync' }));
         }
         return;
       }
@@ -621,16 +712,18 @@ wss.on('connection', (ws) => {
       if (boundRole !== 'student' || !boundSessionId) return;
 
       if (message.type === 'student_progress') {
+        const questionIndex = toBoundedInt(message.questionIndex, 10000, 1);
+        const totalQuestions = toBoundedInt(message.totalQuestions, 10000, 1);
         const clientData = connectedStudents.get(boundSessionId);
         if (clientData) {
-          clientData.questionIndex = message.questionIndex;
-          clientData.totalQuestions = message.totalQuestions;
+          clientData.questionIndex = questionIndex;
+          clientData.totalQuestions = totalQuestions;
         }
         broadcastToAdmins({
           type: 'student_progress',
           sessionId: boundSessionId,
-          questionIndex: message.questionIndex,
-          totalQuestions: message.totalQuestions,
+          questionIndex,
+          totalQuestions,
           timestamp: Date.now()
         });
         return;
@@ -639,7 +732,7 @@ wss.on('connection', (ws) => {
       if (message.type === 'ping') {
         const clientSent = message.clientTimestamp || Date.now();
         const serverNow = Date.now();
-        const latency = message.latency || 0;
+        const latency = toBoundedInt(message.latency, 60000);
 
         const clientData = connectedStudents.get(boundSessionId);
         if (clientData) {
@@ -687,7 +780,7 @@ wss.on('connection', (ws) => {
     } catch (err) {
       console.error(err);
     }
-  });
+  };
 
   ws.on('close', () => {
     if (boundRole === 'admin') {
@@ -756,11 +849,11 @@ app.post('/api/support/submit', supportLimiter, async (req, res) => {
   if (!type || !title || !description) return res.status(400).json({ error: 'Заповніть усі поля' });
   const ticket = {
     id: generateSecureId('ticket_', 6),
-    type,
-    title: title.trim(),
-    description: description.trim(),
-    name: (name || 'Анонім').trim(),
-    contact: (contact || '').trim(),
+    type: String(type).slice(0, 50),
+    title: String(title).trim().slice(0, 200),
+    description: String(description).trim().slice(0, 5000),
+    name: String(name || 'Анонім').trim().slice(0, 100),
+    contact: String(contact || '').trim().slice(0, 200),
     createdAt: new Date().toISOString(),
     status: 'new'
   };
@@ -862,6 +955,35 @@ app.post('/api/admin/active-test', requireAdmin, async (req, res) => {
   res.json({ success: true, activeTestId: currentActiveId, liteMode: await db.getLiteMode() });
 });
 
+app.get('/api/admin/settings', requireAdmin, async (req, res) => {
+  res.json({ showCorrectAnswers: await db.getShowCorrectAnswers() });
+});
+
+app.post('/api/admin/settings', requireAdmin, async (req, res) => {
+  const { showCorrectAnswers } = req.body || {};
+  if (typeof showCorrectAnswers !== 'boolean') {
+    return res.status(400).json({ error: 'Некоректне значення налаштування' });
+  }
+  await db.setShowCorrectAnswers(showCorrectAnswers);
+  res.json({ success: true, showCorrectAnswers: await db.getShowCorrectAnswers() });
+});
+
+// Even a list of wrong questions reveals answers, so without permission nothing per-question is sent.
+async function buildAnswerReview(session) {
+  const finished = session.status === 'completed' && !!session.answers;
+  const allowed = await db.getShowCorrectAnswers();
+  if (!finished || !allowed) {
+    return { answerReviewAvailable: false, answerReviewHidden: finished && !allowed, wrongAnswers: {} };
+  }
+  return {
+    answerReviewAvailable: true,
+    answerReviewHidden: false,
+    wrongAnswers: Object.fromEntries(
+      Object.entries(session.answers).filter(([, answer]) => answer && !answer.isCorrect)
+    )
+  };
+}
+
 app.get('/api/classes', async (req, res) => {
   const classes = await db.getAllClasses();
   res.json(classes.map(c => ({
@@ -896,9 +1018,9 @@ function sanitizeQuestionForStudent(q) {
     options: q.options || [],
     matchingLeft: q.matchingLeft || (q.matchingPairs ? q.matchingPairs.map(p => p.left) : []),
     matchingRight: q.matchingRight || (q.matchingPairs ? q.matchingPairs.map(p => p.right) : []),
-    orderingItems: q.type === 'ordering' ? (q.orderingItems || q.options || []) : undefined,
     blanksCount: q.type === 'fill_blanks' ? (Array.isArray(q.blanks) && q.blanks.length > 0 ? q.blanks.length : ((q.text || '').match(/\[([^\]]+)\]/g) || []).length) : undefined,
     fillBlanksSegments,
+    points: questionPoints(q),
     hotspotPrompt: q.type === 'hotspot' ? (q.hotspotPrompt || 'Клікніть на правильну область на зображенні') : undefined,
     timeLimitSeconds: q.timeLimitSeconds
   };
@@ -910,8 +1032,7 @@ app.get('/api/tests/:id', async (req, res) => {
     return res.status(404).json({ error: 'Тест не знайдено' });
   }
 
-  const sanitizedQuestions = (test.questions || []).map(sanitizeQuestionForStudent);
-
+  // Questions are handed out only with a started session, in that session's shuffled order.
   res.json({
     id: test.id,
     title: test.title,
@@ -919,13 +1040,30 @@ app.get('/api/tests/:id', async (req, res) => {
     topic: test.topic || '',
     subject: test.subject || '',
     tags: test.tags || [],
-    questions: sanitizedQuestions
+    questionsCount: (test.questions || []).length,
+    questions: []
   });
 });
 
 let globalDebugBypass = false;
 let globalExamPaused = false;
 let globalPauseStartedAt = null;
+let globalResumePromise = null;
+
+async function creditGlobalPause() {
+  const pauseStart = globalPauseStartedAt;
+  if (!pauseStart) return;
+  const now = Date.now();
+  const credits = {};
+  for (const session of await db.getAllSessions()) {
+    if (session.status !== 'in_progress') continue;
+    // A personal pause that is still active will credit its own part when it ends.
+    const end = session.isPaused && session.pausedAt ? session.pausedAt : now;
+    const ms = end - Math.max(pauseStart, session.startedAt);
+    if (ms > 0) credits[session.id] = ms;
+  }
+  await db.creditPausedTime(credits);
+}
 
 function getConfiguredDebugKey() {
   if (process.env.NODE_ENV === 'production') return '';
@@ -973,8 +1111,18 @@ app.post('/api/admin/pause-exam', requireAdmin, (req, res) => {
 });
 
 app.post('/api/admin/resume-exam', requireAdmin, async (req, res) => {
-  globalExamPaused = false;
-  globalPauseStartedAt = null;
+  if (globalExamPaused) {
+    if (!globalResumePromise) {
+      globalResumePromise = creditGlobalPause()
+        .catch(err => console.error('Global pause credit error:', err))
+        .then(() => {
+          globalExamPaused = false;
+          globalPauseStartedAt = null;
+          globalResumePromise = null;
+        });
+    }
+    await globalResumePromise;
+  }
   for (const [sId, client] of connectedStudents.entries()) {
     if (client.ws && client.ws.readyState === WebSocket.OPEN) {
       const sess = await db.getSession(sId);
@@ -1017,7 +1165,9 @@ app.post('/api/admin/sessions/:id/pause', requireAdmin, async (req, res) => {
 });
 
 app.post('/api/admin/sessions/:id/resume', requireAdmin, async (req, res) => {
-  const session = await db.setSessionPaused(req.params.id, false);
+  // While a global pause is on, it credits everything after its own start.
+  const creditUntil = globalExamPaused && globalPauseStartedAt ? globalPauseStartedAt : Date.now();
+  const session = await db.setSessionPaused(req.params.id, false, '', creditUntil);
   if (!session) {
     return res.status(404).json({ error: 'Сесію не знайдено' });
   }
@@ -1064,6 +1214,7 @@ app.post('/api/sessions/start', sessionStartLimiter, async (req, res) => {
         return res.status(401).json({ error: 'Недійсний токен відновлення сесії' });
       }
       const sanitizedQuestions = (existing.questions || []).map(sanitizeQuestionForStudent);
+      const existingTest = await db.getTest(existing.testId);
       return res.json({
         id: existing.id,
         studentToken: existing.studentToken,
@@ -1072,7 +1223,9 @@ app.post('/api/sessions/start', sessionStartLimiter, async (req, res) => {
         studentId: existing.studentId,
         avatar: existing.avatar || null,
         startedAt: existing.startedAt,
-        totalPausedMs: (existing.totalPausedMs || 0) + (existing.isPaused && existing.pausedAt ? Math.max(0, Date.now() - existing.pausedAt) : 0),
+        serverNow: Date.now(),
+        durationMinutes: getSessionDurationMinutes(existing, existingTest),
+        totalPausedMs: getPausedMs(existing),
         isPaused: globalExamPaused || !!existing.isPaused,
         pauseMessage: existing.pauseMessage || '',
         attemptNumber: existing.attemptNumber || 1,
@@ -1095,15 +1248,15 @@ app.post('/api/sessions/start', sessionStartLimiter, async (req, res) => {
     return res.status(404).json({ error: 'Тест не знайдено' });
   }
 
-  const cleanName = String(studentName).trim();
-  const cleanStudentId = String(studentId || '').trim() || ('ID-' + Math.floor(100000 + Math.random() * 900000));
+  const cleanName = String(studentName).trim().slice(0, 100);
+  const cleanStudentId = String(studentId || '').trim().slice(0, 100) || ('ID-' + Math.floor(100000 + Math.random() * 900000));
   const prevFinished = await db.findLatestFinishedSessionForStudent(testId, cleanName, cleanStudentId);
 
   let attemptNumber = 1;
   let previousSessionId = null;
 
   if (prevFinished) {
-    if (!prevFinished.retakeAllowed && !globalDebugBypass && !req.body.proctorBypassed) {
+    if (!prevFinished.retakeAllowed && !globalDebugBypass) {
       return res.status(409).json({
         error: 'Ви вже завершили цей тест. Повторне складання можливе лише після дозволу викладача («Дозволити перескласти»).',
         code: 'RETAKE_NOT_ALLOWED',
@@ -1125,12 +1278,12 @@ app.post('/api/sessions/start', sessionStartLimiter, async (req, res) => {
     testId,
     studentName: cleanName,
     studentId: cleanStudentId,
-    avatar: avatar || null,
+    avatar: sanitizeAvatar(avatar, cleanName),
     attemptNumber,
     previousSessionId,
-    clientIp: req.headers['x-forwarded-for'] || req.socket.remoteAddress || '127.0.0.1',
+    clientIp: getClientIp(req),
     clientInfo: clientInfo || {},
-    proctorBypassed: globalDebugBypass || !!req.body.proctorBypassed
+    proctorBypassed: globalDebugBypass
   });
 
   const rawQuestions = session.questions || test.questions || [];
@@ -1144,6 +1297,7 @@ app.post('/api/sessions/start', sessionStartLimiter, async (req, res) => {
     studentId: session.studentId,
     avatar: session.avatar || null,
     startedAt: session.startedAt,
+    durationMinutes: getSessionDurationMinutes(session, test),
     totalPausedMs: 0,
     isPaused: globalExamPaused,
     attemptNumber: session.attemptNumber || 1,
@@ -1167,8 +1321,6 @@ app.get('/api/sessions/:id/state', async (req, res) => {
   const test = await db.getTest(session.testId);
   const rawQuestions = session.questions || (test ? test.questions : []) || [];
   const sanitizedQuestions = rawQuestions.map(sanitizeQuestionForStudent);
-  const activePauseExtra = (session.isPaused && session.pausedAt) ? Math.max(0, Date.now() - session.pausedAt) : 0;
-  const globalPauseExtra = (!session.isPaused && globalExamPaused && globalPauseStartedAt) ? Math.max(0, Date.now() - globalPauseStartedAt) : 0;
 
   res.json({
     id: session.id,
@@ -1176,11 +1328,12 @@ app.get('/api/sessions/:id/state', async (req, res) => {
     studentName: session.studentName,
     studentId: session.studentId,
     startedAt: session.startedAt,
-    totalPausedMs: (session.totalPausedMs || 0) + activePauseExtra + globalPauseExtra,
+    serverNow: Date.now(),
+    totalPausedMs: getPausedMs(session),
     isPaused: globalExamPaused || !!session.isPaused,
     pauseMessage: session.isPaused ? (session.pauseMessage || 'Ваш екзамен тимчасово призупинено викладачем') : '',
     attemptNumber: session.attemptNumber || 1,
-    durationMinutes: session.durationMinutes || (test && test.durationMinutes) || 15,
+    durationMinutes: getSessionDurationMinutes(session, test),
     status: session.status,
     trustScore: session.trustScore,
     proctorBypassed: globalDebugBypass || !!session.proctorBypassed,
@@ -1200,7 +1353,8 @@ app.get('/api/sessions/:id/retake-status', async (req, res) => {
   res.json({
     retakeAllowed: !!session.retakeAllowed && !session.retakeUsed,
     retakeUsed: !!session.retakeUsed,
-    attemptNumber: session.attemptNumber || 1
+    attemptNumber: session.attemptNumber || 1,
+    ...(await buildAnswerReview(session))
   });
 });
 
@@ -1215,6 +1369,12 @@ app.post('/api/sessions/:id/answers', async (req, res) => {
   const { answers } = req.body;
   if (!answers || typeof answers !== 'object') {
     return res.status(400).json({ error: 'Некоректні відповіді' });
+  }
+  if (session.status !== 'in_progress') {
+    return res.status(409).json({ error: 'Тест уже завершено', code: 'ALREADY_SUBMITTED' });
+  }
+  if (isSessionTimeUp(session, await db.getTest(session.testId))) {
+    return res.status(403).json({ error: 'Час на складання тесту вичерпано', code: 'TIME_EXPIRED' });
   }
   const saved = await db.savePartialAnswers(req.params.id, answers);
   if (!saved) {
@@ -1234,7 +1394,7 @@ app.get('/api/health', (req, res) => {
   });
 });
 
-app.post('/api/ping', (req, res) => {
+app.post('/api/ping', pingLimiter, (req, res) => {
   const { clientTimestamp } = req.body;
   res.json({
     clientTimestamp: clientTimestamp || Date.now(),
@@ -1279,26 +1439,42 @@ app.post('/api/sessions/submit', async (req, res) => {
     return res.status(401).json({ error: 'Недійсний токен сесії' });
   }
 
-  const result = await db.submitTest(sessionId, { answers: answers || {}, questionTimings: questionTimings || {} });
+  // A repeated submit (e.g. after a lost response) returns the stored result and is never regraded.
+  const alreadySubmitted = isSessionFinalized(existing);
+  let answersToGrade = answers && typeof answers === 'object' ? answers : {};
+
+  if (!alreadySubmitted) {
+    // Results reveal correct answers, so a second session opened in parallel cannot be handed in.
+    const finished = await db.findLatestFinishedSessionForStudent(existing.testId, existing.studentName, existing.studentId);
+    if (finished && finished.id !== existing.id && existing.previousSessionId !== finished.id && !globalDebugBypass) {
+      return res.status(409).json({
+        error: 'Ви вже завершили цей тест в іншій сесії. Зверніться до викладача.',
+        code: 'ALREADY_SUBMITTED'
+      });
+    }
+    // Too late: grade only what was autosaved while time was still running.
+    if (isSessionTimeUp(existing, await db.getTest(existing.testId))) {
+      answersToGrade = existing.partialAnswers || {};
+    }
+  }
+
+  const result = await db.submitTest(sessionId, { answers: answersToGrade, questionTimings: sanitizeTimings(questionTimings) });
   if (!result) {
     return res.status(404).json({ error: 'Сесію не знайдено' });
   }
 
   const hasAiPending = Object.values(result.answers || {}).some(a => a && a.needsAiGrading);
-  if (hasAiPending && getGeminiApiKey()) {
+  if (!alreadySubmitted && hasAiPending && getGeminiApiKey()) {
     runAiGradingForSession(result, db).catch(() => {});
   }
 
-  broadcastToAdmins({
-    type: 'session_completed',
-    sessionId,
-    result: sanitizeSessionForAdmin(result)
-  });
-
-  const answerReviewAvailable = result.status === 'completed' && !!result.answers;
-  const wrongAnswers = Object.fromEntries(
-    Object.entries(result.answers || {}).filter(([, answer]) => answer && !answer.isCorrect)
-  );
+  if (!alreadySubmitted) {
+    broadcastToAdmins({
+      type: 'session_completed',
+      sessionId,
+      result: sanitizeSessionForAdmin(result)
+    });
+  }
 
   res.json({
     id: result.id,
@@ -1309,11 +1485,11 @@ app.post('/api/sessions/submit', async (req, res) => {
     score12: result.score12,
     rawScore: result.rawScore,
     totalQuestions: result.totalQuestions,
+    maxScore: getMaxScore(result),
     trustScore: result.trustScore,
     status: result.status,
     finalVerdict: result.finalVerdict,
-    answerReviewAvailable,
-    wrongAnswers
+    ...(await buildAnswerReview(result))
   });
 });
 
@@ -1467,7 +1643,7 @@ function parseQuestionPayload(body) {
     processedToleranceEnabled,
     useAiGrading: qType === 'short_answer' ? !!useAiGrading : false,
     correctKeywords: Array.isArray(correctKeywords) ? correctKeywords : (typeof processedCorrect === 'string' ? processedCorrect.split(',').map(s => s.trim()).filter(Boolean) : []),
-    points: Math.max(1, parseInt(points, 10) || 1),
+    points: questionPoints({ points }),
     explanation: explanation ? String(explanation).trim() : '',
     timeLimitSeconds: parseInt(timeLimitSeconds, 10) || 60
   };
@@ -1577,7 +1753,7 @@ app.put('/api/admin/tests/:id/questions/:qId', requireAdmin, async (req, res) =>
     correct: parsed.processedCorrect,
     numericTolerance: parsed.processedTolerance,
     numericToleranceEnabled: parsed.processedToleranceEnabled,
-    useAiGrading: parsed.useAiGrading,
+    useAiGrading: req.body.useAiGrading !== undefined ? parsed.useAiGrading : undefined,
     correctKeywords: parsed.correctKeywords,
     points: req.body.points !== undefined ? parsed.points : undefined,
     explanation: req.body.explanation !== undefined ? parsed.explanation : undefined,
@@ -1708,18 +1884,14 @@ ${cleanText}
       const qText = lines[0].replace(/^\d+[\.\)]\s*|^Питання\s*\d+[\.:]?\s*/i, '').trim();
       const optLines = lines.slice(1);
       const options = [];
-      let correctIdx = 0;
+      const correctIdxs = [];
 
       optLines.forEach((ol) => {
-        let isCorrect = false;
-        let clean = ol;
-        if (clean.includes('+') || clean.includes('*') || clean.toLowerCase().includes('(правильно)')) {
-          isCorrect = true;
-          clean = clean.replace(/[\+\*]|\(правильно\)/gi, '').trim();
-        }
-        clean = clean.replace(/^[А-ЯA-Z\d][\.\)]\s*/i, '').trim();
+        const raw = ol.replace(/^([*+]?)\s*[А-ЯҐЄІЇA-Z\d][\.\)]\s*/i, '$1').trim();
+        // Only a mark at the edge counts, so that "2+2" stays an ordinary option.
+        const clean = raw.replace(/^[*+]\s*|\s*(?:\(\s*(?:[*+]|правильно)\s*\)|[*+])$/gi, '').trim();
         if (clean) {
-          if (isCorrect) correctIdx = options.length;
+          if (clean !== raw) correctIdxs.push(options.length);
           options.push(clean);
         }
       });
@@ -1727,9 +1899,9 @@ ${cleanText}
       if (options.length >= 2) {
         fallbackQuestions.push({
           text: qText,
-          type: 'single',
+          type: correctIdxs.length > 1 ? 'multiple' : 'single',
           options,
-          correct: correctIdx,
+          correct: correctIdxs.length > 1 ? correctIdxs : (correctIdxs[0] ?? 0),
           timeLimitSeconds: 60
         });
       }
@@ -1807,7 +1979,7 @@ function normalizeAiQuestion(rawQ, defaults = {}) {
   }
 
   const timeLimitSeconds = Math.max(10, Math.min(600, parseInt(rawQ.timeLimitSeconds || rawQ.timeLimit || defaults.timeLimitSeconds, 10) || 60));
-  const points = Math.max(1, Math.min(20, parseInt(rawQ.points, 10) || 1));
+  const points = questionPoints(defaults.points !== undefined ? defaults : rawQ);
   const explanation = String(rawQ.explanation || '').trim();
   const base = {
     id: generateSecureId('q_ai_', 6),
@@ -2065,7 +2237,7 @@ ${selectedSpecs}
 ЗАГАЛЬНІ ВИМОГИ ДО ЯКОСТІ:
 1. Формулювання мають бути грамотними, точними й однозначними, без очевидних дистракторів чи слів-заглушок ("Варіант А").
 2. Для кожного питання ОБОВ'ЯЗКОВО додай поле "explanation" (1-2 речення науково точного пояснення правильної відповіді).
-3. Для кожного питання вкажи "timeLimitSeconds": ${timeLimit} та "points": 1 (для matching/ordering можна 2-3).
+3. Для кожного питання вкажи "timeLimitSeconds": ${timeLimit} .
 
 Поверни ВИКЛЮЧНО валідний JSON:
 {
@@ -2076,7 +2248,6 @@ ${selectedSpecs}
       "type": "${allowedTypes[0]}",
       "options": ["Варіант 1", "Варіант 2", "Варіант 3", "Варіант 4"],
       "correct": 0,
-      "points": 1,
       "timeLimitSeconds": ${timeLimit},
       "explanation": "Пояснення"
     }
@@ -2185,6 +2356,7 @@ app.post('/api/admin/generate-test', requireAdmin, aiLimiter, async (req, res) =
       count = 5,
       difficulty = 'medium',
       timeLimitSeconds = 60,
+      points = 1,
       customInstructions = '',
       sourceText = '',
       questionTypes = ['single'],
@@ -2244,6 +2416,7 @@ app.post('/api/admin/generate-test', requireAdmin, aiLimiter, async (req, res) =
     const validatedQuestions = rawQuestions
       .map(q => normalizeAiQuestion(q, {
         defaultType: allowedTypes[0],
+        points,
         allowedTypes,
         timeLimitSeconds: timeLimit,
         numericToleranceHint
@@ -2359,6 +2532,7 @@ app.post('/api/admin/ai/regenerate-question', requireAdmin, aiLimiter, async (re
 
     const normalized = normalizeAiQuestion(rawItem, {
       defaultType: targetType,
+      points: questionPoints(question),
       allowedTypes: [targetType],
       timeLimitSeconds: timeLimit,
       numericToleranceHint
@@ -2932,8 +3106,10 @@ ${question.correct ? `Еталонна відповідь (якщо є): ${Strin
     if (aiRes.ok) {
       const parsed = typeof aiRes.result === 'string' ? parseAiJsonResponse(aiRes.result) : aiRes.result;
       if (parsed && typeof parsed.score === 'number') {
-        answerRecord.earnedPoints = Math.min(1, Math.max(0, parsed.score));
-        answerRecord.isCorrect = answerRecord.earnedPoints >= 0.7;
+        const share = Math.min(1, Math.max(0, parsed.score));
+        answerRecord.maxPoints = questionPoints(question);
+        answerRecord.earnedPoints = Math.round(share * answerRecord.maxPoints * 100) / 100;
+        answerRecord.isCorrect = share >= 0.7;
         answerRecord.aiFeedback = String(parsed.feedback || '').slice(0, 500);
         answerRecord.needsAiGrading = false;
         changed = true;
@@ -2942,13 +3118,14 @@ ${question.correct ? `Еталонна відповідь (якщо є): ${Strin
   }
 
   if (changed) {
-    let correctCount = 0;
-    Object.values(answers).forEach(a => { correctCount += (a && a.earnedPoints ? a.earnedPoints : 0); });
-    const totalQ = session.totalQuestions || 1;
-    const scorePercentage = totalQ > 0 ? Math.round((correctCount / totalQ) * 100) : 0;
+    let rawScore = 0;
+    Object.values(answers).forEach(a => { rawScore += (a && a.earnedPoints ? a.earnedPoints : 0); });
+    rawScore = Math.round(rawScore * 100) / 100;
+    const maxScore = getMaxScore(session);
+    const scorePercentage = maxScore > 0 ? Math.round((rawScore / maxScore) * 100) : 0;
     const updated = await database.updateAiGradedSession(session.id, {
       answers,
-      rawScore: correctCount,
+      rawScore,
       scorePercentage
     });
     const out = updated || session;
@@ -3057,6 +3234,15 @@ async function bootstrap() {
       console.error('HTTPS setup error:', err);
     }
   }
+
+  app.use((err, req, res, next) => {
+    if (res.headersSent) return next(err);
+    const status = err.status >= 400 && err.status < 500 ? err.status : 500;
+    if (status === 500) console.error(err);
+    res.status(status).json({
+      error: status === 413 ? 'Завеликий обсяг даних' : (status === 500 ? 'Внутрішня помилка сервера' : 'Некоректний запит')
+    });
+  });
 
   server.listen(PORT, '0.0.0.0', async () => {
     const localIp = getLocalNetworkIp();

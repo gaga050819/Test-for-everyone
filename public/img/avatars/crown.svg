@@ -1,18 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" width="64" height="64">
-  <defs>
-    <linearGradient id="crownGold" x1="0%" y1="0%" x2="0%" y2="100%">
-      <stop offset="0%" stop-color="#fef08a"/>
-      <stop offset="50%" stop-color="#fbbf24"/>
-      <stop offset="100%" stop-color="#d97706"/>
-    </linearGradient>
-  </defs>
-  <path d="M10 46 L7 20 L20 31 L32 12 L44 31 L57 20 L54 46 Z" fill="url(#crownGold)"/>
-  <rect x="9" y="46" width="46" height="8" rx="3" fill="#b45309"/>
-  <rect x="11" y="47.5" width="42" height="5" rx="2" fill="#f59e0b"/>
-  <circle cx="7" cy="19" r="3.5" fill="#fef08a"/>
-  <circle cx="32" cy="12" r="4" fill="#fef08a"/>
-  <circle cx="57" cy="19" r="3.5" fill="#fef08a"/>
-  <circle cx="19" cy="50" r="2.3" fill="#ef4444"/>
-  <circle cx="32" cy="50" r="2.5" fill="#38bdf8"/>
-  <circle cx="45" cy="50" r="2.3" fill="#10b981"/>
+  <defs><linearGradient id="g" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#ffe45c"/><stop offset="1" stop-color="#ffab14"/></linearGradient><g id="s"><path d="M9 50L5 20L19 30L32 10L45 30L59 20L55 50Z"/><rect x="8" y="44" width="48" height="12" rx="4"/><circle cx="5.5" cy="18" r="4"/><circle cx="32" cy="9.5" r="4.5"/><circle cx="58.5" cy="18" r="4"/></g></defs>
+  <g transform="translate(3.2 3.6) scale(.9)"><use href="#s" fill="#fff" stroke="#fff" stroke-width="8" stroke-linejoin="round"/>
+  <use href="#s" fill="#2b2140" stroke="#2b2140" stroke-width="4" stroke-linejoin="round"/>
+  <path d="M9 50L5 20L19 30L32 10L45 30L59 20L55 50Z" fill="url(#g)"/><g fill="#ff5470"><circle cx="5.5" cy="18" r="4"/><circle cx="32" cy="9.5" r="4.5"/><circle cx="58.5" cy="18" r="4"/></g><rect x="8" y="44" width="48" height="12" rx="4" fill="#f58a07"/><path d="M11.5 27L13.5 40" fill="none" stroke="#fffbd1" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/><path d="M32 26L37 33.5L32 41L27 33.5Z" fill="#a855f7"/><circle cx="19" cy="50" r="3" fill="#4ade80"/><circle cx="32" cy="50" r="3" fill="#fff"/><circle cx="45" cy="50" r="3" fill="#4fc9f5"/></g>
 </svg>

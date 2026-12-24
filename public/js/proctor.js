@@ -88,6 +88,8 @@ export class ProctorEngine {
           deviceType: this.deviceType
         }));
         this.flushOfflineQueue();
+        if (this._wasConnected && typeof window.syncTestTimer === 'function') window.syncTestTimer();
+        this._wasConnected = true;
       };
 
       this.ws.onmessage = (event) => {
@@ -139,6 +141,7 @@ export class ProctorEngine {
               window.showExamPause(data.message || 'Екзамен тимчасово зупинений');
             }
           } else if (data.type === 'exam_resumed') {
+            if (!this.isExamPaused) return;
             this.isExamPaused = false;
             if (typeof window.hideExamPause === 'function') {
               window.hideExamPause();
@@ -693,7 +696,10 @@ export class ProctorEngine {
   checkSplitScreen(isImmediate = false) {
     if (!this.isRunning || this.isCompleted || this.isBypassed) return;
     if (this.isExamPaused) return;
-    if (this.isInputFocused || this.isFormField(document.activeElement)) return;
+    if (this.isInputFocused || this.isFormField(document.activeElement)) {
+      this.splitScreenSince = null;
+      return;
+    }
     if (this.isIOS) return;
 
     const isLandscape = window.innerWidth > window.innerHeight;
@@ -715,6 +721,10 @@ export class ProctorEngine {
       : (!document.fullscreenElement && (heightRatio < 0.68 || widthRatio < 0.68));
 
     if (isSplit) {
+      // Closing the keyboard or turning the phone passes through small sizes for a moment.
+      // Only a size that stays small is a split screen; the 300 ms timer checks again.
+      if (!this.splitScreenSince) this.splitScreenSince = Date.now();
+      if (!this.isInsideSplitScreenGrace && Date.now() - this.splitScreenSince < 1200) return;
       if (!this.isInsideSplitScreenGrace) {
         this.isInsideSplitScreenGrace = true;
         this.splitScreenGraceRemaining = 10;
@@ -764,6 +774,7 @@ export class ProctorEngine {
         }, 1000);
       }
     } else {
+      this.splitScreenSince = null;
       if (this.isInsideSplitScreenGrace) {
         this.isInsideSplitScreenGrace = false;
         if (this.splitScreenGraceTimer) {
@@ -1435,7 +1446,7 @@ export class ProctorEngine {
   }
 
   recordIncident(incident) {
-    if (this.isBypassed || this.isExamPaused) {
+    if (!this.isRunning || this.isBypassed || this.isExamPaused) {
       return;
     }
 

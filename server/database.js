@@ -8,6 +8,7 @@ const __dirname = path.dirname(__filename);
 const DATA_FILE = process.env.SECUREEXAM_DATA_FILE
   ? path.resolve(process.env.SECUREEXAM_DATA_FILE)
   : path.join(__dirname, 'data.json');
+const BACKUP_INTERVAL_MS = 5 * 60 * 1000;
 
 export function generateSecureId(prefix = '', byteLength = 10) {
   return `${prefix}${crypto.randomBytes(byteLength).toString('hex')}`;
@@ -26,6 +27,24 @@ export function parseNumericInput(value) {
   return Number.isFinite(num) ? num : null;
 }
 
+// A handed-in session is final until a teacher reopens it (status goes back to in_progress).
+export function isSessionFinalized(session) {
+  return !!(session && session.submittedAt && session.status !== 'in_progress');
+}
+
+// Incidents come from the student's browser, so identifiers and penalties are not trusted.
+export function sanitizeIncident(incident) {
+  const source = incident && typeof incident === 'object' && !Array.isArray(incident) ? incident : {};
+  const { id, sessionId, ...rest } = source;
+  const penalty = Number(rest.penalty);
+  rest.penalty = Number.isFinite(penalty) ? Math.min(100, Math.max(0, Math.round(penalty))) : 0;
+  if (!Number.isFinite(rest.timestamp)) delete rest.timestamp;
+  for (const [key, max] of [['category', 64], ['type', 64], ['severity', 32], ['message', 500], ['studentName', 100], ['studentId', 100]]) {
+    if (rest[key] !== undefined) rest[key] = String(rest[key]).slice(0, max);
+  }
+  return rest;
+}
+
 export class DatabaseAdapter {
   async init() {}
   async getTest(testId) {}
@@ -34,6 +53,8 @@ export class DatabaseAdapter {
   async setActiveTestId(testId) {}
   async getLiteMode() {}
   async setLiteMode(val) {}
+  async getShowCorrectAnswers() {}
+  async setShowCorrectAnswers(val) {}
   async createTest(testData) {}
   async deleteTest(testId) {}
   async saveTest(test) {}
@@ -46,7 +67,8 @@ export class DatabaseAdapter {
   async findLatestFinishedSessionForStudent(testId, studentName, studentId) {}
   async allowSessionRetake(sessionId) {}
   async consumeRetakePermission(sessionId) {}
-  async setSessionPaused(sessionId, paused, message) {}
+  async setSessionPaused(sessionId, paused, message, creditUntil) {}
+  async creditPausedTime(creditsBySessionId) {}
   async logIncident(sessionId, incident) {}
   async recordPing(sessionId, pingData) {}
   async submitTest(sessionId, submission) {}
@@ -104,6 +126,18 @@ export function calculate12Scale(rawScore, totalQuestions) {
   if (!rawScore || rawScore <= 0) return 1;
   const ratio = rawScore / totalQuestions;
   return Math.min(12, Math.max(1, Math.round(ratio * 12)));
+}
+
+// How much a question is worth: 1 unless the teacher sets another value in the editor.
+export function questionPoints(q) {
+  return Math.min(100, Math.max(1, parseInt(q && q.points, 10) || 1));
+}
+
+// Sessions started before points were counted have none stored, so every question there is worth 1.
+export function getMaxScore(session) {
+  const questions = session && Array.isArray(session.questions) ? session.questions : [];
+  if (questions.length === 0) return (session && session.totalQuestions) || 0;
+  return questions.reduce((sum, q) => sum + questionPoints(q), 0);
 }
 
 export function buildDefaultDemoTest() {
@@ -200,7 +234,7 @@ export function normalizeQuestionData(questionData, fallbackId) {
     hotspotPrompt: questionData.hotspotPrompt || '',
     correct: questionData.correct !== undefined ? questionData.correct : 0,
     correctKeywords: Array.isArray(questionData.correctKeywords) ? questionData.correctKeywords : [],
-    points: Math.max(1, parseInt(questionData.points, 10) || 1),
+    points: questionPoints(questionData),
     explanation: questionData.explanation ? String(questionData.explanation).trim() : '',
     timeLimitSeconds: parseInt(questionData.timeLimitSeconds, 10) || 60
   };
@@ -216,6 +250,17 @@ export function normalizeQuestionData(questionData, fallbackId) {
     base.useAiGrading = !!questionData.useAiGrading;
   }
   return base;
+}
+
+// Students see gaps built from the [word] marks in the text, so the answers come from there too.
+export function parseBlanks(q) {
+  const marks = String(q.text || '').match(/\[([^\]]+)\]/g) || [];
+  if (marks.length === 0) return Array.isArray(q.blanks) ? q.blanks : [];
+  return marks.map((mark, id) => {
+    const inside = mark.slice(1, -1).trim();
+    const answers = inside.split('|').map(s => s.trim()).filter(Boolean);
+    return { id, answer: answers[0] || inside, answers: answers.length > 0 ? answers : [inside] };
+  });
 }
 
 export function buildSessionQuestions(originalTest) {
@@ -347,13 +392,15 @@ export function buildSessionQuestions(originalTest) {
     }
 
     if (type === 'fill_blanks') {
+      const blanks = parseBlanks(q);
       return {
         id: q.id,
         text: q.text,
         type: 'fill_blanks',
         imageUrl,
         images,
-        blanks: Array.isArray(q.blanks) ? q.blanks : [],
+        blanks,
+        correct: blanks.map(b => b.answer),
         timeLimitSeconds: q.timeLimitSeconds
       };
     }
@@ -379,9 +426,8 @@ export function buildSessionQuestions(originalTest) {
         [indexedOptions[i], indexedOptions[j]] = [indexedOptions[j], indexedOptions[i]];
       }
     }
-    const newCorrectIdx = originalTest.shuffleOptions
-      ? indexedOptions.findIndex(o => o.originalIdx === q.correct)
-      : q.correct;
+    const correctIdx = Number(Array.isArray(q.correct) ? q.correct[0] : q.correct);
+    const newCorrectIdx = indexedOptions.findIndex(o => o.originalIdx === correctIdx);
     return {
       id: q.id,
       text: q.text,
@@ -393,6 +439,8 @@ export function buildSessionQuestions(originalTest) {
       timeLimitSeconds: q.timeLimitSeconds
     };
   });
+
+  randomizedQuestions.forEach((q, i) => { q.points = questionPoints(originalTest.questions[i]); });
 
   if (originalTest.shuffleQuestions) {
     for (let i = randomizedQuestions.length - 1; i > 0; i--) {
@@ -478,12 +526,14 @@ export function evaluateTestSubmission(session, test, submission, sessionInciden
     };
   }
 
-  let correctCount = 0;
+  let rawScore = 0;
+  let maxScore = 0;
   const gradedAnswers = {};
 
   questions.forEach((q) => {
     const userAnswer = submission.answers ? submission.answers[q.id] : undefined;
     let isCorrect = false;
+    // Share of the question answered correctly, from 0 to 1.
     let earnedPoints = 0;
 
     if (q.type === 'multiple') {
@@ -583,13 +633,16 @@ export function evaluateTestSubmission(session, test, submission, sessionInciden
       }
     }
 
-    correctCount += earnedPoints;
+    const maxPoints = questionPoints(q);
+    rawScore += earnedPoints * maxPoints;
+    maxScore += maxPoints;
     const timeSpent = (submission.questionTimings && submission.questionTimings[q.id]) ? submission.questionTimings[q.id] : 0;
     const entry = {
       userAnswer,
       correctAnswer: q.correct,
       isCorrect,
-      earnedPoints: Math.round(earnedPoints * 100) / 100,
+      earnedPoints: Math.round(earnedPoints * maxPoints * 100) / 100,
+      maxPoints,
       timeSpent,
       needsAiGrading: !!(q.type === 'short_answer' && q.useAiGrading)
     };
@@ -604,8 +657,8 @@ export function evaluateTestSubmission(session, test, submission, sessionInciden
   });
 
   const totalQuestions = questions.length;
-  const scorePercentage = totalQuestions > 0 ? Math.round((correctCount / totalQuestions) * 100) : 0;
-  const score12 = calculate12Scale(correctCount, totalQuestions);
+  const scorePercentage = maxScore > 0 ? Math.round((rawScore / maxScore) * 100) : 0;
+  const score12 = calculate12Scale(rawScore, maxScore);
   const finalVerdict = computeFinalVerdict(session, sessionIncidents);
 
   return {
@@ -613,7 +666,7 @@ export function evaluateTestSubmission(session, test, submission, sessionInciden
     submittedAt: Date.now(),
     answers: gradedAnswers,
     questionTimings: submission.questionTimings || {},
-    rawScore: correctCount,
+    rawScore: Math.round(rawScore * 100) / 100,
     totalQuestions,
     scorePercentage,
     score12,
@@ -654,6 +707,7 @@ export function buildLeaderboardList(allSessions, testsMap, testId = null) {
       scorePercentage: s.scorePercentage || 0,
       rawScore: s.rawScore || 0,
       totalQuestions: s.totalQuestions || 0,
+      maxScore: getMaxScore(s),
       trustScore: s.trustScore !== undefined ? s.trustScore : 100,
       durationSeconds,
       submittedAt: s.submittedAt
@@ -759,6 +813,7 @@ export class JsonFileDatabaseAdapter extends DatabaseAdapter {
     super();
     this.filePath = filePath;
     this._persistQueue = Promise.resolve();
+    this._lastBackupAt = 0;
     this.data = {
       tests: {},
       sessions: {},
@@ -770,25 +825,87 @@ export class JsonFileDatabaseAdapter extends DatabaseAdapter {
   }
 
   async init() {
-    try {
-      const content = await fs.readFile(this.filePath, 'utf-8');
-      this.data = JSON.parse(content);
+    const loaded = await this._loadFromDisk();
+    if (loaded) {
+      this.data = loaded;
       if (!this.data.tests) this.data.tests = {};
       if (!this.data.sessions) this.data.sessions = {};
       if (!this.data.incidents) this.data.incidents = [];
       if (!this.data.pings) this.data.pings = {};
       if (!this.data.classes) this.data.classes = {};
       if (!this.data.supportTickets) this.data.supportTickets = [];
-    } catch {
+    } else {
       await this.seedDefaultData();
       await this.persist();
+    }
+  }
+
+  async _readJson(file) {
+    const content = await fs.readFile(file, 'utf-8');
+    const parsed = JSON.parse(content.replace(/^\uFEFF/, ''));
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+      throw new SyntaxError('Unexpected data file structure');
+    }
+    return parsed;
+  }
+
+  // Returns null only when there is nothing to load. A damaged file is kept aside, never overwritten.
+  async _loadFromDisk() {
+    try {
+      return await this._readJson(this.filePath);
+    } catch (err) {
+      if (err.code === 'ENOENT') return null;
+      if (!(err instanceof SyntaxError)) throw err;
+    }
+
+    const corruptPath = `${this.filePath}.corrupt-${Date.now()}`;
+    await fs.copyFile(this.filePath, corruptPath);
+    console.error(`Файл даних пошкоджено. Його копію збережено: ${corruptPath}`);
+    try {
+      const backup = await this._readJson(`${this.filePath}.bak`);
+      await this._replaceFile(JSON.stringify(backup, null, 2));
+      console.error('Дані відновлено з останньої резервної копії.');
+      return backup;
+    } catch (err) {
+      if (err.code !== 'ENOENT' && !(err instanceof SyntaxError)) throw err;
+      console.error('Придатної резервної копії немає, створено початкові дані.');
+      return null;
+    }
+  }
+
+  // Write to a temp file and rename, so a crash cannot leave a half-written data file.
+  async _replaceFile(content) {
+    const tmpPath = `${this.filePath}.tmp`;
+    await fs.writeFile(tmpPath, content, 'utf-8');
+    for (let attempt = 0; ; attempt++) {
+      try {
+        await fs.rename(tmpPath, this.filePath);
+        return;
+      } catch (err) {
+        // On Windows antivirus or indexing can briefly lock the target.
+        const locked = err.code === 'EPERM' || err.code === 'EACCES' || err.code === 'EBUSY';
+        if (!locked || attempt >= 6) throw err;
+        await new Promise(resolve => setTimeout(resolve, 25 * 2 ** attempt));
+      }
+    }
+  }
+
+  async _backupIfDue() {
+    if (Date.now() - this._lastBackupAt < BACKUP_INTERVAL_MS) return;
+    try {
+      await this._readJson(this.filePath);
+      await fs.copyFile(this.filePath, `${this.filePath}.bak`);
+      this._lastBackupAt = Date.now();
+    } catch (err) {
+      if (err.code !== 'ENOENT') console.error('Backup error:', err);
     }
   }
 
   persist() {
     this._persistQueue = this._persistQueue.then(async () => {
       try {
-        await fs.writeFile(this.filePath, JSON.stringify(this.data, null, 2), 'utf-8');
+        await this._backupIfDue();
+        await this._replaceFile(JSON.stringify(this.data, null, 2));
       } catch (err) {
         console.error(err);
       }
@@ -796,7 +913,22 @@ export class JsonFileDatabaseAdapter extends DatabaseAdapter {
     return this._persistQueue;
   }
 
+  // The public repository holds no teacher data. On hosting, tests can come from a private file,
+  // for example a Render Secret File named data.json. Student results are never taken from it.
   async seedDefaultData() {
+    const seedFile = process.env.SEED_DATA_FILE || '/etc/secrets/data.json';
+    try {
+      const seed = await this._readJson(seedFile);
+      if (seed.tests && Object.keys(seed.tests).length > 0) {
+        this.data.tests = seed.tests;
+        this.data.classes = seed.classes || {};
+        if (seed.activeTestId) this.data.activeTestId = seed.activeTestId;
+        console.log(`Тести завантажено з приватного файлу: ${Object.keys(seed.tests).length}`);
+        return;
+      }
+    } catch (err) {
+      if (err.code !== 'ENOENT') console.error('Не вдалося прочитати приватний файл із тестами:', err.message);
+    }
     this.data.tests['demo-test-1'] = buildDefaultDemoTest();
   }
 
@@ -831,6 +963,15 @@ export class JsonFileDatabaseAdapter extends DatabaseAdapter {
 
   async setLiteMode(val) {
     this.data.liteMode = !!val;
+    await this.persist();
+  }
+
+  async getShowCorrectAnswers() {
+    return this.data.showCorrectAnswers === true;
+  }
+
+  async setShowCorrectAnswers(val) {
+    this.data.showCorrectAnswers = !!val;
     await this.persist();
   }
 
@@ -899,15 +1040,19 @@ export class JsonFileDatabaseAdapter extends DatabaseAdapter {
       hotspotTarget: questionData.hotspotTarget !== undefined ? questionData.hotspotTarget : (current.hotspotTarget || null),
       correct: questionData.correct !== undefined ? questionData.correct : current.correct,
       correctKeywords: questionData.correctKeywords !== undefined ? questionData.correctKeywords : (current.correctKeywords || []),
-      points: questionData.points !== undefined ? Math.max(1, parseInt(questionData.points, 10) || 1) : (current.points || 1),
+      points: questionPoints(questionData.points !== undefined ? questionData : current),
       explanation: questionData.explanation !== undefined ? String(questionData.explanation || '').trim() : (current.explanation || ''),
       timeLimitSeconds: questionData.timeLimitSeconds !== undefined ? parseInt(questionData.timeLimitSeconds, 10) : current.timeLimitSeconds
     };
+    if (questionData.useAiGrading !== undefined) updated.useAiGrading = !!questionData.useAiGrading;
     if (type === 'numeric') {
       const targetNum = parseNumericInput(updated.correct);
       const tolSource = questionData.numericTolerance !== undefined ? questionData.numericTolerance : current.numericTolerance;
       updated.correct = targetNum !== null ? targetNum : 0;
       updated.numericTolerance = Math.max(0, Math.abs(parseNumericInput(tolSource) ?? 0));
+      updated.numericToleranceEnabled = questionData.numericToleranceEnabled !== undefined
+        ? !!questionData.numericToleranceEnabled
+        : updated.numericTolerance > 0;
     }
     test.questions[idx] = updated;
     await this.persist();
@@ -934,6 +1079,7 @@ export class JsonFileDatabaseAdapter extends DatabaseAdapter {
       ...session,
       avatar: (session.avatar && session.avatar.value) ? session.avatar : generateDefaultAvatar(session.studentName),
       startedAt: Date.now(),
+      durationMinutes: (originalTest && originalTest.durationMinutes) || 15,
       status: 'in_progress',
       trustScore: 100,
       incidentsCount: 0,
@@ -999,7 +1145,8 @@ export class JsonFileDatabaseAdapter extends DatabaseAdapter {
     return session;
   }
 
-  async setSessionPaused(sessionId, paused, message = '') {
+  // creditUntil: end of the interval to credit, when a global pause already covers the rest.
+  async setSessionPaused(sessionId, paused, message = '', creditUntil = Date.now()) {
     const session = this.data.sessions[sessionId];
     if (!session) return null;
     if (paused) {
@@ -1010,7 +1157,7 @@ export class JsonFileDatabaseAdapter extends DatabaseAdapter {
       session.pauseMessage = (message || session.pauseMessage || 'Тестування тимчасово призупинено викладачем').trim();
     } else {
       if (session.isPaused && session.pausedAt) {
-        session.totalPausedMs = (session.totalPausedMs || 0) + Math.max(0, Date.now() - session.pausedAt);
+        session.totalPausedMs = (session.totalPausedMs || 0) + Math.max(0, creditUntil - session.pausedAt);
       }
       session.isPaused = false;
       session.pausedAt = null;
@@ -1020,9 +1167,20 @@ export class JsonFileDatabaseAdapter extends DatabaseAdapter {
     return session;
   }
 
-  async logIncident(sessionId, incident) {
+  async creditPausedTime(creditsBySessionId) {
+    for (const [sessionId, ms] of Object.entries(creditsBySessionId)) {
+      const session = this.data.sessions[sessionId];
+      if (session && session.status === 'in_progress') {
+        session.totalPausedMs = (session.totalPausedMs || 0) + ms;
+      }
+    }
+    await this.persist();
+  }
+
+  async logIncident(sessionId, rawIncident) {
     const session = this.data.sessions[sessionId];
     if (!session) return null;
+    const incident = sanitizeIncident(rawIncident);
 
     const incidentRecord = {
       id: generateSecureId('inc_', 6),
@@ -1079,6 +1237,7 @@ export class JsonFileDatabaseAdapter extends DatabaseAdapter {
   async submitTest(sessionId, submission) {
     const session = this.data.sessions[sessionId];
     if (!session) return null;
+    if (isSessionFinalized(session)) return session;
 
     const test = this.data.tests[session.testId];
     const sessionIncidents = this.data.incidents.filter(i => i.sessionId === session.id);
@@ -1112,7 +1271,7 @@ export class JsonFileDatabaseAdapter extends DatabaseAdapter {
     if (payload.rawScore !== undefined) session.rawScore = payload.rawScore;
     if (payload.scorePercentage !== undefined) session.scorePercentage = payload.scorePercentage;
     if (!session.score12ManualOverride) {
-      session.score12 = calculate12Scale(session.rawScore || 0, session.totalQuestions || 0);
+      session.score12 = calculate12Scale(session.rawScore || 0, getMaxScore(session));
     }
     await this.persist();
     return session;

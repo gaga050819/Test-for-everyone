@@ -8,7 +8,7 @@
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet">
-  <link rel="stylesheet" href="/css/style.css?v=1.2.3_15">
+  <link rel="stylesheet" href="/css/style.css?v=1.2.4">
   <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.css" crossorigin="anonymous">
   <script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.js" crossorigin="anonymous"></script>
   <script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/contrib/auto-render.min.js" crossorigin="anonymous"></script>
@@ -245,6 +245,13 @@
           <span class="lite-mode-switch-text" id="liteModeSwitchText">Спрощене меню</span>
           <span class="switch-control">
             <input type="checkbox" id="liteModeToggle">
+            <span class="switch-slider"></span>
+          </span>
+        </label>
+        <label class="review-switch-wrap" title="Коли вимкнено, учні після здачі бачать лише оцінку. Діє для всіх тестів.">
+          <span class="lite-mode-switch-text">Правильні відповіді учням</span>
+          <span class="switch-control">
+            <input type="checkbox" id="showAnswersToggle" disabled>
             <span class="switch-slider"></span>
           </span>
         </label>
@@ -939,9 +946,10 @@
           </div>
           <div class="editor-right-group">
             <div class="q-numeric-capsule">
-              <div class="q-num-field" title="Кількість балів за правильну відповідь">
-                <span class="q-num-label">Бали</span>
+              <div class="q-num-field" title="Скільки балів дає правильна відповідь (1–100). Що більше балів, то сильніше питання впливає на оцінку">
+                <label class="q-num-label" for="editorPoints">Бали</label>
                 <input type="number" id="editorPoints" value="1" min="1" max="100" class="q-num-input">
+                <button type="button" id="applyPointsAllBtn" class="preset-chip q-points-all" title="Поставити стільки ж балів усім питанням тесту">Усім</button>
               </div>
               <div class="q-capsule-divider"></div>
               <div class="q-num-field" title="Ліміт часу на запитання в секундах">
@@ -1133,40 +1141,45 @@
         <div id="rightAiChatPanel" class="right-panel-view">
           <div class="chat-header-bar">
             <div class="chat-header-left">
-              <span class="chat-online-dot"></span>
-              <span class="chat-model-name">Gemini Flash</span>
+              <span id="aiStatusDot" class="chat-online-dot is-unknown"></span>
+              <span id="aiStatusText" class="chat-model-name">Gemini</span>
             </div>
             <button type="button" id="clearChatBtn" class="chat-clear-btn" title="Очистити чат">Очистити</button>
           </div>
 
-          <div id="aiChatMessages" class="ai-chat-messages">
+          <div id="aiChatMessages" class="ai-chat-messages" aria-live="polite">
             <div class="chat-msg assistant">
               <div class="chat-msg-avatar"><img src="/img/icons/star.svg" class="pixel-icon inline" alt=""></div>
               <div class="chat-msg-bubble">
-                Привіт! Я твій інтерактивний ШІ-методист Gemini.
+                Напишіть, що потрібно, наприклад: <em>«Створи тест про космос на 5 питань»</em>.
                 <br><br>
-                Я можу <strong>створити цілий тест</strong> або згенерувати окремі завдання та варіанти прямо тут у чаті!
-                <br><br>
-                Напиши мені, наприклад:
-                <br>• <em>«Створи тест про космос на 5 питань»</em>
-                <br>• <em>«Придумай складне запитання про економіку»</em>
-                <br>• <em>«Склади 4 правдоподібні варіанти»</em>
+                Або скористайтеся кнопками нижче. Перш ніж щось потрапить у тест, ви побачите питання й зможете змінити бали.
               </div>
             </div>
           </div>
 
-          <div class="chat-quick-chips">
-            <button type="button" class="chat-chip" data-prompt="Створи повний новий тест на 5 якісних запитань за цією темою"><img src="/img/icons/star.svg" class="pixel-icon inline" alt=""> Створити тест (5 пит.)</button>
-            <button type="button" class="chat-chip" data-prompt="Придумай наступне якісне запитання до цієї теми тесту"><img src="/img/icons/plus.svg" class="pixel-icon inline" alt=""> Нове питання</button>
-            <button type="button" class="chat-chip" data-prompt="Згенеруй 4 правильні та правдоподібні варіанти відповідей до поточного запитання"><img src="/img/icons/star.svg" class="pixel-icon inline" alt=""> Варіанти</button>
-            <button type="button" class="chat-chip" data-prompt="Покращ формулювання цього запитання, щоб воно відповідало академічному стандарту тестування"><img src="/img/icons/edit.svg" class="pixel-icon inline" alt=""> Покращити</button>
-            <button type="button" class="chat-chip" data-prompt="Напиши докладне пояснення правильної відповіді з науковими фактами"><img src="/img/icons/bulb.svg" class="pixel-icon inline" alt=""> Пояснення</button>
+          <div class="chat-tools">
+            <div id="chatContextLine" class="chat-tools-label">Поточне питання</div>
+            <div class="chat-quick-chips">
+              <button type="button" class="chat-chip" data-needs-question data-prompt="Згенеруй 4 правдоподібні варіанти відповідей до поточного запитання та познач правильний">Варіанти</button>
+              <button type="button" class="chat-chip" data-needs-question data-prompt="Покращ формулювання поточного запитання: зроби його чітким і однозначним, відповіді не змінюй">Покращити текст</button>
+              <button type="button" class="chat-chip" data-needs-question data-prompt="Ускладни поточне запитання, збережи його тип">Складніше</button>
+              <button type="button" class="chat-chip" data-needs-question data-prompt="Спрости поточне запитання, збережи його тип">Простіше</button>
+              <button type="button" class="chat-chip" data-needs-question data-prompt="Додай до поточного запитання пояснення правильної відповіді з фактами, решту не змінюй">Пояснення</button>
+            </div>
+            <div class="chat-tools-label">Увесь тест</div>
+            <div class="chat-quick-chips">
+              <button type="button" class="chat-chip" data-prompt="Придумай одне нове запитання до цієї теми тесту">Нове питання</button>
+              <button type="button" class="chat-chip" data-prompt="Створи 5 нових запитань за темою цього тесту">Ще 5 питань</button>
+              <button type="button" class="chat-chip" data-prompt="Перевір список питань цього тесту: чи немає повторів і нечітких формулювань, які важливі аспекти теми пропущено. Відповідай текстом, без JSON">Перевірити тест</button>
+            </div>
           </div>
 
           <div class="chat-input-bar">
-            <textarea id="aiChatInput" class="chat-textarea" rows="2" placeholder="Напишіть: «Створи тест про... на 5 питань» або запитайте що завгодно..."></textarea>
-            <button type="button" id="aiChatSendBtn" class="chat-send-btn" title="Надіслати"><img src="/img/icons/signal.svg" class="pixel-icon inline" alt=""></button>
+            <textarea id="aiChatInput" class="chat-textarea" rows="1" aria-label="Повідомлення для ШІ" placeholder="Напишіть запит…"></textarea>
+            <button type="button" id="aiChatSendBtn" class="chat-send-btn" title="Надіслати (Enter)" aria-label="Надіслати"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 19V5M5 12l7-7 7 7"/></svg></button>
           </div>
+          <div class="chat-input-hint">Enter — надіслати, Shift+Enter — новий рядок</div>
         </div>
 
         <div id="rightPreviewPanel" class="right-panel-view hidden">
@@ -1517,6 +1530,9 @@
             <div style="font-weight: 700; font-size: 13px;">Розпізнані питання: <span id="importPreviewCount">0</span></div>
             <label style="font-size: 11px; cursor: pointer; display: flex; align-items: center; gap: 6px;">
               <input type="checkbox" id="selectAllImportCheckbox" checked> Обрати всі
+            </label>
+            <label style="font-size: 11px; cursor: pointer; display: flex; align-items: center; gap: 6px;">
+              <input type="checkbox" id="importReplaceExisting"> Замінити всі наявні питання
             </label>
           </div>
           <div id="importParsedList" style="display: flex; flex-direction: column; gap: 8px; max-height: 240px; overflow-y: auto;"></div>
@@ -2182,53 +2198,19 @@
       </div>
     </div>
 
-  <script type="module" src="/js/admin.js?v=1.2.3_15"></script>
-  <div id="massImportModal" class="modal-backdrop hidden">
-    <div class="modal-window">
-      <div class="modal-window-head">
-        <div>
-          <div class="modal-window-title">Масовий імпорт із Word / Google Docs / PDF</div>
-          <div class="modal-window-sub">Вставте скопійований текст тесту — алгоритм автоматично розпізнає питання та варіанти</div>
-        </div>
-        <button type="button" id="closeImportModalBtn" class="close-win-btn"><img src="/img/icons/cross.svg" class="pixel-icon inline" alt=""></button>
-      </div>
-      <div class="modal-window-body">
-        <div class="import-format-tips">
-          <div class="tip-line"><strong>Підтримувані формати:</strong> <code>1. Питання? А) варіант Б) правильний* В) варіант</code></div>
-          <div class="tip-line">Правильну відповідь позначте зірочкою <code>*</code> або плюсом <code>+</code> після варіанту.</div>
-        </div>
-        <textarea id="importRawTextarea" class="form-input" style="width: 100%; min-height: 220px; font-family: monospace; font-size: 12px; line-height: 1.45; padding: 12px;" placeholder="1. Яка столиця України?
-А) Львів
-Б) Київ*
-В) Одеса
-Г) Харків
-
-2. Скільки континентів на Землі?
-А) 5
-Б) 6*
-В) 7"></textarea>
-        <div class="import-stats-panel">
-          <span id="importParsedCount" class="import-count-label">Розпізнано питань: 0</span>
-          <div style="display: flex; gap: 8px;">
-            <button type="button" id="importAppendBtn" class="btn-secondary" style="font-size: 12px; padding: 7px 14px;">Додати до існуючих</button>
-            <button type="button" id="importReplaceBtn" class="btn-primary" style="font-size: 12px; padding: 7px 14px;">Замінити весь тест</button>
-          </div>
-        </div>
-      </div>
-    </div>
-  </div>
-
+  <script type="module" src="/js/admin.js?v=1.2.4"></script>
   <div id="aiGenModal" class="modal-backdrop hidden">
     <div class="modal-window" style="max-width: 780px; max-height: 92vh;">
       <div class="modal-window-head">
         <div>
           <div class="modal-window-title"><img src="/img/icons/star.svg" class="pixel-icon inline" alt=""> ШІ Генератор тесту Gemini</div>
-          <div class="modal-window-sub">Мультиформатна генерація партіями, за темою або за вашим конспектом із передпереглядом</div>
+          <div class="modal-window-sub">Задайте тему або додайте конспект. Питання спершу з'являться для перегляду</div>
         </div>
         <button type="button" id="closeAiModalBtn" class="close-win-btn"><img src="/img/icons/cross.svg" class="pixel-icon inline" alt=""></button>
       </div>
       <div class="modal-window-body" style="overflow-y: auto; max-height: calc(92vh - 135px);">
         <div id="aiGenConfigStep">
+          <div class="ai-step-title"><span>1</span> Про що тест</div>
           <div class="ai-form-grid">
             <div>
               <label class="form-label" for="aiTopicInput">Тема або параграф підручника</label>
@@ -2249,6 +2231,25 @@
                 <option value="Коледж / 1-2 курс"></option>
               </datalist>
             </div>
+          </div>
+
+          <div class="ai-source-box">
+            <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 6px; flex-wrap: wrap; gap: 8px;">
+              <label class="form-label" for="aiSourceTextInput" style="margin: 0;">Опорний конспект / параграф (необов'язково)</label>
+              <div style="display: flex; align-items: center; gap: 6px; flex-wrap: wrap;">
+                <span id="aiSourceStatusBadge" style="font-size: 11px; color: var(--text-muted);"></span>
+                <label class="btn-secondary ai-upload-doc-btn" style="padding: 4px 10px; font-size: 11px; cursor: pointer; display: inline-flex; align-items: center; gap: 5px; margin: 0;">
+                  <img src="/img/icons/upload.svg" class="pixel-icon inline" alt=""> Завантажити .txt / .docx / .pdf
+                  <input type="file" id="aiSourceFileInput" accept=".txt,.md,.csv,.json,.docx,.pdf" style="display: none;">
+                </label>
+                <button type="button" id="aiClearSourceBtn" class="btn-secondary hidden" style="padding: 4px 8px; font-size: 11px;">Очистити</button>
+              </div>
+            </div>
+            <textarea id="aiSourceTextInput" class="form-input" rows="4" style="font-size: 12px; line-height: 1.45; resize: vertical;" placeholder="Вставте текст підручника, лекції чи конспекту — ШІ складатиме завдання суворо за цим матеріалом без вигадування фактів..."></textarea>
+          </div>
+
+          <div class="ai-step-title"><span>2</span> Які питання</div>
+          <div class="ai-form-grid">
             <div>
               <label class="form-label" for="aiDifficultySelect">Рівень складності</label>
               <select id="aiDifficultySelect" class="form-input" style="font-size: 13px; cursor: pointer;">
@@ -2272,6 +2273,10 @@
                 </div>
               </div>
               <div id="aiBatchHint" style="font-size: 11px; color: var(--text-muted); margin-top: 4px;">Понад 10 питань автоматично розбиваються на партії без втрати якості</div>
+            </div>
+            <div>
+              <label class="form-label" for="aiPointsInput">Балів за питання</label>
+              <input type="number" id="aiPointsInput" class="form-input" value="1" min="1" max="100" style="font-size: 13px;">
             </div>
             <div>
               <label class="form-label" for="aiTimeLimitInput">Час на 1 питання (сек)</label>
@@ -2307,21 +2312,6 @@
             </div>
           </div>
 
-          <div class="ai-source-box">
-            <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 6px; flex-wrap: wrap; gap: 8px;">
-              <label class="form-label" for="aiSourceTextInput" style="margin: 0;">Опорний конспект / параграф (необов'язково)</label>
-              <div style="display: flex; align-items: center; gap: 6px; flex-wrap: wrap;">
-                <span id="aiSourceStatusBadge" style="font-size: 11px; color: var(--text-muted);"></span>
-                <label class="btn-secondary ai-upload-doc-btn" style="padding: 4px 10px; font-size: 11px; cursor: pointer; display: inline-flex; align-items: center; gap: 5px; margin: 0;">
-                  <img src="/img/icons/upload.svg" class="pixel-icon inline" alt=""> Завантажити .txt / .docx / .pdf
-                  <input type="file" id="aiSourceFileInput" accept=".txt,.md,.csv,.json,.docx,.pdf" style="display: none;">
-                </label>
-                <button type="button" id="aiClearSourceBtn" class="btn-secondary hidden" style="padding: 4px 8px; font-size: 11px;">Очистити</button>
-              </div>
-            </div>
-            <textarea id="aiSourceTextInput" class="form-input" rows="4" style="font-size: 12px; line-height: 1.45; resize: vertical;" placeholder="Вставте текст підручника, лекції чи конспекту — ШІ складатиме завдання суворо за цим матеріалом без вигадування фактів..."></textarea>
-          </div>
-
           <div style="margin-top: 12px;">
             <label class="form-label" for="aiCustomInstructionsInput">Додаткові побажання (необов'язково)</label>
             <input type="text" id="aiCustomInstructionsInput" class="form-input" style="font-size: 12px;" placeholder="Наприклад: більше практичних задач, перевір типові помилки учнів">
@@ -2354,7 +2344,7 @@
           <div class="ai-preview-toolbar">
             <div>
               <strong id="aiPreviewSummaryText" style="font-size: 13px;">Згенеровано 0 питань</strong>
-              <div style="font-size: 11px; color: var(--text-muted);">Оберіть потрібні або точково перегенеруйте окреме завдання перед збереженням</div>
+              <div style="font-size: 11px; color: var(--text-muted);">Зніміть позначку із зайвих, змініть бали або замініть окреме питання</div>
             </div>
             <div style="display: flex; align-items: center; gap: 10px; flex-wrap: wrap;">
               <label style="font-size: 12px; display: inline-flex; align-items: center; gap: 6px; cursor: pointer;">
@@ -2368,6 +2358,7 @@
       </div>
       <div class="modal-window-footer" style="flex-wrap: wrap;">
         <div id="aiGenFooterConfig" style="display: flex; gap: 8px; justify-content: flex-end; width: 100%; flex-wrap: wrap;">
+          <span id="aiGenSummary" class="ai-gen-summary"></span>
           <button type="button" id="cancelAiGenBtn" class="btn-secondary" style="font-size: 12px; padding: 7px 16px;">Скасувати</button>
           <button type="button" id="startAiGenBtn" class="btn-primary" style="font-size: 12px; padding: 7px 18px; background: linear-gradient(135deg, #6366f1, #8b5cf6);"><img src="/img/icons/star.svg" class="pixel-icon inline" style="filter:brightness(0) invert(1);" alt=""> Згенерувати та переглянути</button>
         </div>
@@ -2515,7 +2506,7 @@
     </div>
   </div>
 
-<script src="/js/test-editor.js?v=1.2.3_15"></script>
+<script src="/js/test-editor.js?v=1.2.4"></script>
 <script>
 (function(){
   var s=document.getElementById('adminSplash');

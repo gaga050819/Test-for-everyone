@@ -67,6 +67,9 @@ const defaultSampleTest = {
   ]
 };
 
+const clampPoints = value => Math.min(100, Math.max(1, parseInt(value, 10) || 1));
+const NOT_SAVED = 'Питання є в редакторі, але не вдалося зберегти їх на сервері. Натисніть «Зберегти тест»';
+
 let currentTest = null;
 let activeQuestionIndex = 0;
 let draggedQuestionIndex = null;
@@ -85,6 +88,8 @@ function loadTestIntoStudio(testData) {
     topic: testData.topic || '',
     class: testData.class || '10-А',
     durationMinutes: parseInt(testData.durationMinutes, 10) || 15,
+    shuffleQuestions: !!testData.shuffleQuestions,
+    shuffleOptions: !!testData.shuffleOptions,
     questions: Array.isArray(testData.questions) ? JSON.parse(JSON.stringify(testData.questions)) : []
   };
   currentTest.questions.forEach((q, idx) => {
@@ -94,6 +99,11 @@ function loadTestIntoStudio(testData) {
     if (!q.timeLimit) q.timeLimit = 60;
     if (q.points === undefined) q.points = 1;
     if (!q.options) q.options = [];
+    // The editor works with options, students get orderingItems.
+    if (q.type === 'ordering' && Array.isArray(q.orderingItems) && q.orderingItems.length > 0) {
+      q.options = [...q.orderingItems];
+    }
+    if (!q.imageUrl && Array.isArray(q.images) && q.images[0]) q.imageUrl = q.images[0];
   });
 
   if (prevId && prevId !== currentTest.id) {
@@ -103,6 +113,7 @@ function loadTestIntoStudio(testData) {
   undoStack = [];
   updateUndoButtonState();
 
+  refreshAiStatus();
   syncMetaHeader();
   renderQuestionsNav();
   if (currentTest.questions.length > 0) {
@@ -139,7 +150,6 @@ function init() {
   bindEditorInputs();
   bindAiSmartTools();
   bindAiChatSidebar();
-  bindMassImportModal();
   bindAiGeneratorModal();
   bindDeviceSwitcher();
   bindFullPreviewModal();
@@ -318,7 +328,7 @@ function bindActionButtons() {
       quickSave.disabled = true;
       try {
         const savedOk = await persistStudioTestToServer();
-        showToast(savedOk ? 'Тест успішно збережено на сервері!' : 'Тест збережено локально');
+        showToast(savedOk ? 'Тест успішно збережено на сервері!' : 'Не вдалося зберегти тест на сервері. Зміни є лише в цьому браузері');
       } finally {
         quickSave.disabled = false;
       }
@@ -341,6 +351,10 @@ async function persistStudioTestToServer() {
     questions: (currentTest.questions || []).map(q => {
       const copy = { ...q };
       copy.timeLimitSeconds = copy.timeLimit || copy.timeLimitSeconds || 60;
+      if (copy.type === 'ordering') {
+        copy.orderingItems = [...(copy.options || [])];
+        copy.correct = [...copy.orderingItems];
+      }
       return copy;
     })
   };
@@ -391,7 +405,7 @@ function updateTestAnalytics() {
   let issues = [];
 
   questions.forEach((q, i) => {
-    totalScore += (parseInt(q.points) || 1);
+    totalScore += clampPoints(q.points);
     estSeconds += (parseInt(q.timeLimit) || 60);
     if (typeCounts[q.type] !== undefined) typeCounts[q.type]++;
 
@@ -600,6 +614,7 @@ function loadQuestionIntoEditor(index) {
   if (pointsInput) pointsInput.value = q.points || 1;
   if (timeLimitInput) timeLimitInput.value = q.timeLimit || 60;
   if (textInput) textInput.value = q.text || '';
+  updateChatContext();
 
   if (explanationBox && explanationText) {
     explanationText.value = q.explanation || '';
@@ -629,6 +644,7 @@ function renderEmptyEditorState() {
   const textInput = document.getElementById('editorQuestionText');
   const container = document.getElementById('optionsContainer');
   if (indexBadge) indexBadge.textContent = 'Немає питань';
+  updateChatContext();
   if (textInput) textInput.value = '';
   if (container) container.innerHTML = '<div style="color:var(--text-muted); font-size:12px; padding:12px;">Створіть питання, щоб редагувати його параметри.</div>';
   updateLivePreview();
@@ -747,6 +763,23 @@ function renderTypeSpecificControls(q) {
   }
 }
 
+// Each question type stores the correct answer differently.
+function convertCorrectForType(q) {
+  const first = Number(Array.isArray(q.correct) ? q.correct[0] : q.correct);
+  const index = Number.isInteger(first) && first >= 0 ? first : 0;
+  if (q.type === 'multiple') {
+    const list = (Array.isArray(q.correct) ? q.correct : [index]).filter(Number.isInteger);
+    q.correct = list.length > 0 ? list : [0];
+  } else if (q.type === 'single') {
+    q.correct = index < (q.options || []).length ? index : 0;
+  } else if (q.type === 'true_false') {
+    q.options = ['Неправда', 'Правда'];
+    q.correct = index === 1 ? 1 : 0;
+  } else if (q.type === 'short_answer') {
+    q.correct = Array.isArray(q.correctKeywords) ? q.correctKeywords.join(', ') : '';
+  }
+}
+
 function renderOptionsBuilder(q) {
   const container = document.getElementById('optionsContainer');
   const header = document.getElementById('optionsSectionHeader');
@@ -796,7 +829,7 @@ function renderOptionsBuilder(q) {
       toggle.addEventListener('change', () => {
         recordUndoSnapshot();
         if (q.type === 'multiple') {
-          if (!Array.isArray(q.correct)) q.correct = [];
+          if (!Array.isArray(q.correct)) q.correct = Number.isInteger(q.correct) ? [q.correct] : [];
           if (toggle.checked) {
             if (!q.correct.includes(optIndex)) q.correct.push(optIndex);
           } else {
@@ -874,6 +907,15 @@ function renderOptionsBuilder(q) {
           targetIndex = insertBefore ? optIndex : optIndex + 1;
         }
         q.options.splice(targetIndex, 0, movingOpt);
+
+        const order = q.options.map((_, i) => i);
+        const [movedIdx] = order.splice(draggedOptionIndex, 1);
+        order.splice(targetIndex, 0, movedIdx);
+        if (q.type === 'multiple' && Array.isArray(q.correct)) {
+          q.correct = q.correct.map(old => order.indexOf(old)).sort((a, b) => a - b);
+        } else if (q.type === 'single') {
+          q.correct = Math.max(0, order.indexOf(Number(Array.isArray(q.correct) ? q.correct[0] : q.correct)));
+        }
 
         renderOptionsBuilder(q);
         updateLivePreview();
@@ -968,6 +1010,7 @@ function bindEditorInputs() {
       if (!q) return;
       recordUndoSnapshot();
       q.type = typeSelect.value;
+      convertCorrectForType(q);
       if (q.type === 'matching' && (!q.matchingPairs || q.matchingPairs.length === 0)) {
         q.matchingPairs = [
           { left: 'Елемент 1', right: 'Пара 1' },
@@ -1106,10 +1149,26 @@ function bindEditorInputs() {
     pointsInput.addEventListener('input', e => {
       const q = currentTest.questions[activeQuestionIndex];
       if (q) {
-        q.points = parseInt(e.target.value) || 1;
+        q.points = clampPoints(e.target.value);
         renderQuestionsNav();
         updateTestAnalytics();
+        saveDraftToStorage();
       }
+    });
+    pointsInput.addEventListener('change', e => { e.target.value = clampPoints(e.target.value); });
+  }
+
+  const applyPointsAllBtn = document.getElementById('applyPointsAllBtn');
+  if (applyPointsAllBtn && pointsInput) {
+    applyPointsAllBtn.addEventListener('click', () => {
+      if (!currentTest.questions.length) return;
+      recordUndoSnapshot();
+      const points = clampPoints(pointsInput.value);
+      currentTest.questions.forEach(item => { item.points = points; });
+      renderQuestionsNav();
+      updateTestAnalytics();
+      saveDraftToStorage();
+      showToast(`Усі питання тепер по ${points} б. Не забудьте зберегти тест`);
     });
   }
 
@@ -1136,6 +1195,7 @@ function bindEditorInputs() {
         q.text = e.target.value;
         const navItem = document.querySelector(`.q-nav-item[data-index="${activeQuestionIndex}"] .q-nav-text-preview`);
         if (navItem) navItem.textContent = q.text || 'Питання без назви';
+        updateChatContext();
         if (q.type === 'fill_blanks') updateDetectedBlanks(q.text);
         updateTestAnalytics();
         updateLivePreview();
@@ -1173,6 +1233,7 @@ function bindEditorInputs() {
     if (!q) return;
     recordUndoSnapshot();
     q.imageUrl = imgSrc;
+    q.images = [imgSrc];
     const previewBox = document.getElementById('imagePreviewBox');
     const previewImg = document.getElementById('imagePreviewImg');
     const sec = document.getElementById('imageAttachmentSection');
@@ -1284,6 +1345,7 @@ function bindEditorInputs() {
       if (q) {
         recordUndoSnapshot();
         q.imageUrl = '';
+        q.images = [];
       }
       if (imageUrlInput) imageUrlInput.value = '';
       if (imageFileInput) imageFileInput.value = '';
@@ -1389,7 +1451,7 @@ function saveCurrentEditorQuestion() {
   const explanationText = document.getElementById('editorExplanationText');
 
   if (textInput) q.text = textInput.value;
-  if (pointsInput) q.points = parseInt(pointsInput.value) || 1;
+  if (pointsInput) q.points = clampPoints(pointsInput.value);
   if (timeLimitInput) q.timeLimit = parseInt(timeLimitInput.value) || 60;
   if (explanationText) q.explanation = explanationText.value;
   if (q.type === 'numeric') {
@@ -1451,7 +1513,7 @@ function normalizeStudioQuestion(raw, fallbackTimeLimit = 60, fallbackToleranceH
   };
   const qType = typeAliases[String(raw.type || 'single').toLowerCase()] || 'single';
   const tl = Math.max(10, Math.min(600, parseInt(raw.timeLimit || raw.timeLimitSeconds || fallbackTimeLimit, 10) || 60));
-  const points = Math.max(1, parseInt(raw.points, 10) || 1);
+  const points = clampPoints(raw.points);
   const explanation = String(raw.explanation || '').trim();
 
   const q = {
@@ -1910,6 +1972,77 @@ function extractJsonFromText(text) {
   return null;
 }
 
+let aiEnabled = null;
+async function refreshAiStatus() {
+  const token = localStorage.getItem('admin_token') || '';
+  if (!token || aiEnabled !== null) return;
+  try {
+    const res = await fetch('/api/admin/ai-status', { headers: { 'x-admin-token': token } });
+    if (!res.ok) return;
+    aiEnabled = !!(await res.json()).enabled;
+  } catch {
+    return;
+  }
+  const dot = document.getElementById('aiStatusDot');
+  const label = document.getElementById('aiStatusText');
+  if (dot) {
+    dot.classList.remove('is-unknown');
+    dot.classList.toggle('is-off', !aiEnabled);
+  }
+  if (label) label.textContent = aiEnabled ? 'Gemini підключено' : 'Gemini не налаштовано на сервері';
+}
+
+// Shows which question the "current question" buttons will work with.
+function updateChatContext() {
+  const el = document.getElementById('chatContextLine');
+  const q = currentTest?.questions?.[activeQuestionIndex];
+  if (el) el.textContent = q ? `Питання #${activeQuestionIndex + 1}: ${q.text || 'без тексту'}` : 'Немає вибраного питання';
+  document.querySelectorAll('.chat-chip[data-needs-question]').forEach(chip => { chip.disabled = !q; });
+}
+
+function formatChatText(text) {
+  return escapeHtml(text)
+    .replace(/^#{1,6}\s+(.+)$/gm, '<strong>$1</strong>')
+    .replace(/\*\*(.+?)\*\*/g, '<strong>$1</strong>')
+    .replace(/`([^`\n]+)`/g, '<code>$1</code>')
+    .replace(/^\s*[*-]\s+/gm, '• ')
+    .replace(/\n{3,}/g, '\n\n')
+    .replace(/\n/g, '<br>');
+}
+
+function renderFormulas(el) {
+  if (!window.renderMathInElement) return;
+  try {
+    window.renderMathInElement(el, {
+      delimiters: [{ left: '$$', right: '$$', display: true }, { left: '$', right: '$', display: false }],
+      throwOnError: false
+    });
+  } catch {}
+}
+
+function questionAnswersHtml(q) {
+  const isChoice = ['single', 'multiple', 'true_false'].includes(q.type);
+  const lines = isChoice ? (q.options || []) : formatQuestionSummaryLines(q);
+  return lines.map((item, idx) => {
+    const isCorrect = isChoice && (Array.isArray(q.correct) ? q.correct.includes(idx) : Number(q.correct) === idx);
+    return `<div class="qp-opt${isCorrect ? ' is-correct' : ''}">${escapeHtml(item)}</div>`;
+  }).join('') + (q.explanation ? `<details class="qp-explain"><summary>Пояснення</summary>${escapeHtml(q.explanation)}</details>` : '');
+}
+
+function questionMetaHtml(q) {
+  return `<span class="qp-type">${escapeHtml(STUDIO_TYPE_LABELS[q.type] || q.type)}</span>
+    <label class="qp-points" title="Бали за це питання"><input type="number" class="qp-points-input" min="1" max="100" value="${clampPoints(q.points)}"> б.</label>`;
+}
+
+function bindPointsInput(root, q, onChange) {
+  const input = root.querySelector('.qp-points-input');
+  input.addEventListener('input', () => {
+    q.points = clampPoints(input.value);
+    if (onChange) onChange();
+  });
+  input.addEventListener('change', () => { input.value = clampPoints(input.value); });
+}
+
 function bindAiChatSidebar() {
   const tabChatBtn = document.getElementById('rightTabChatBtn');
   const tabPreviewBtn = document.getElementById('rightTabPreviewBtn');
@@ -1950,7 +2083,11 @@ function bindAiChatSidebar() {
   async function applyQuestionsToCurrent(questionsToApply, mode = 'append', newTitle = '') {
     if (!Array.isArray(questionsToApply) || questionsToApply.length === 0) {
       showToast('Оберіть хоча б одне питання');
-      return;
+      return false;
+    }
+    if (mode === 'replace' && currentTest?.questions?.length > 0 && typeof window.adminConfirm === 'function'
+      && !await window.adminConfirm(`Замінити всі питання тесту (${currentTest.questions.length})?\nПовернути їх можна буде кнопкою «Відмінити».`)) {
+      return false;
     }
     recordUndoSnapshot();
     const prepared = questionsToApply.map(q => JSON.parse(JSON.stringify(q)));
@@ -1968,19 +2105,20 @@ function bindAiChatSidebar() {
     renderQuestionsNav();
     loadQuestionIntoEditor(activeQuestionIndex);
     updateTestAnalytics();
-    await persistStudioTestToServer();
+    const saved = await persistStudioTestToServer();
     if (typeof window.switchTabTo === 'function') {
       window.switchTabTo('testEditor');
     }
-    showToast(mode === 'replace'
-      ? `Тест замінено на ${prepared.length} питань!`
-      : `Додано ${prepared.length} питань до поточного тесту!`);
+    showToast(!saved ? NOT_SAVED : (mode === 'replace'
+      ? `Питання тесту замінено: ${prepared.length}`
+      : `Додано питань до тесту: ${prepared.length}`));
+    return true;
   }
 
   async function createNewTestFromChat(questionsToCreate, title, parsedMeta = {}) {
     if (!Array.isArray(questionsToCreate) || questionsToCreate.length === 0) {
       showToast('Оберіть хоча б одне питання');
-      return;
+      return false;
     }
     try {
       const token = localStorage.getItem('admin_token') || '';
@@ -2001,7 +2139,7 @@ function bindAiChatSidebar() {
       if (!res.ok) {
         const errData = await res.json().catch(() => ({}));
         showToast(errData.error || 'Не вдалося створити тест на сервері');
-        return;
+        return false;
       }
       const created = await res.json();
       if (typeof window.refreshAdminTestsList === 'function') {
@@ -2016,19 +2154,47 @@ function bindAiChatSidebar() {
         window.switchTabTo('testEditor');
       }
       showToast(`Тест "${created.title}" створено та відкрито!`);
+      return true;
     } catch (e) {
       showToast('Помилка створення тесту: ' + e.message);
+      return false;
     }
   }
 
+  const resizeInput = () => {
+    if (!input) return;
+    input.style.height = 'auto';
+    input.style.height = `${Math.min(140, input.scrollHeight + 2)}px`;
+  };
+
+  let isBusy = false;
   const handleSend = async (customPrompt) => {
     const text = customPrompt || (input ? input.value.trim() : '');
-    if (!text) return;
-    if (input) input.value = '';
+    if (!text || isBusy) return;
+    if (input && !customPrompt) {
+      input.value = '';
+      resizeInput();
+    }
+    isBusy = true;
+    if (chatPanel) chatPanel.classList.add('is-busy');
+    if (sendBtn) sendBtn.disabled = true;
+    try {
+      await askGemini(text);
+    } finally {
+      isBusy = false;
+      if (chatPanel) chatPanel.classList.remove('is-busy');
+      if (sendBtn) sendBtn.disabled = false;
+    }
+  };
 
+  const askGemini = async (text) => {
     appendChatMessage('user', text);
     const typingId = appendTypingIndicator();
 
+    saveCurrentEditorQuestion();
+    // The teacher may open another question before the answer arrives.
+    const askedTestId = currentTest?.id;
+    const askedIndex = activeQuestionIndex;
     const q = (currentTest?.questions && currentTest.questions[activeQuestionIndex]) || {};
     const existingList = Array.isArray(currentTest?.questions)
       ? currentTest.questions.slice(0, 35).map((item, idx) => `${idx + 1}. [${item.type || 'single'}] ${String(item.text || '').replace(/\s+/g, ' ').slice(0, 100)}`)
@@ -2040,7 +2206,7 @@ function bindAiChatSidebar() {
 ${existingList.length > 0 ? existingList.join('\n') : '(поки порожній)'}
 
 Поточне активне питання у редакторі (#${activeQuestionIndex + 1}):
-"${q.text || ''}", тип: "${q.type || 'single'}", дані: ${JSON.stringify({ options: q.options || [], matchingPairs: q.matchingPairs || [], orderingItems: q.orderingItems || [], correct: q.correct, numericTolerance: q.numericTolerance })}.
+"${q.text || ''}", тип: "${q.type || 'single'}", дані: ${JSON.stringify({ options: q.options || [], matchingPairs: q.matchingPairs || [], orderingItems: q.orderingItems || [], correct: q.correct, numericTolerance: q.numericTolerance, explanation: q.explanation || '', points: clampPoints(q.points) })}.
 
 Поточний запит викладача: "${text}"
 
@@ -2053,6 +2219,8 @@ ${existingList.length > 0 ? existingList.join('\n') : '(поки порожні�
 - "ordering": orderingItems:["...","..."]
 - "numeric": correct (число), numericTolerance (число >=0), numericToleranceEnabled (boolean)
 - "short_answer": correctKeywords:["..."]
+
+Кожне питання оцінюється в 1 бал. Поле "points" (ціле число 1..100) додавай, лише якщо викладач сам назвав кількість балів.
 
 1. Якщо викладач просить створити тест або кілька питань (наприклад "додай 5 питань", "створи тест про...", "зроби 3 задачі"):
 Напиши короткий коментар і ОБОВ'ЯЗКОВО додай JSON-блок:
@@ -2069,7 +2237,6 @@ ${existingList.length > 0 ? existingList.join('\n') : '(поки порожні�
       "type": "single",
       "options": ["Варіант 1", "Варіант 2", "Варіант 3", "Варіант 4"],
       "correct": 0,
-      "points": 1,
       "timeLimit": 60,
       "explanation": "Пояснення правильної відповіді"
     }
@@ -2077,10 +2244,11 @@ ${existingList.length > 0 ? existingList.join('\n') : '(поки порожні�
 }
 \`\`\`
 
-2. Якщо викладач просить створити ОДНЕ питання або переробити/оновити активне питання (#${activeQuestionIndex + 1}):
+2. Якщо викладач просить створити ОДНЕ питання ("mode": "new") або переробити/оновити активне питання #${activeQuestionIndex + 1} ("mode": "update", поверни питання повністю):
 \`\`\`json
 {
   "action": "update_or_add_question",
+  "mode": "update",
   "text": "Текст запитання",
   "type": "single",
   "options": ["Варіант 1", "Варіант 2", "Варіант 3", "Варіант 4"],
@@ -2156,23 +2324,16 @@ ${existingList.length > 0 ? existingList.join('\n') : '(поки порожні�
         .filter(Boolean);
 
       if (normalizedList.length > 0) {
-        const qCount = normalizedList.length;
         const testTitle = (parsedAction && (parsedAction.testTitle || parsedAction.topic)) || ((currentTest?.subject ? currentTest.subject : 'Тест') + ': Новий набір');
-        const fullTestClipboard = formatTestForClipboard(testTitle, normalizedList);
-
         cardData = {
-          title: `Підготовлено ${qCount} завдань («${testTitle}»). Оберіть потрібні та дію:`,
-          selectableQuestions: normalizedList.map((nq, idx) => ({
-            question: nq,
-            label: `${idx + 1}. [${STUDIO_TYPE_LABELS[nq.type] || nq.type}] ${nq.text}`,
-            summary: formatQuestionSummaryLines(nq).slice(0, 4).join(' • ')
-          })),
+          title: testTitle,
+          selectableQuestions: normalizedList,
           explanation: parsedAction?.explanation || '',
           onAppendSelected: (selected) => applyQuestionsToCurrent(selected, 'append'),
           onReplaceSelected: (selected) => applyQuestionsToCurrent(selected, 'replace', parsedAction?.testTitle || ''),
           onCreateNewSelected: (selected) => createNewTestFromChat(selected, testTitle, parsedAction || {}),
           onCopyText: () => {
-            copyTextToClipboard(fullTestClipboard).then(() => showToast('Весь тест скопійовано в буфер обміну!'));
+            copyTextToClipboard(formatTestForClipboard(testTitle, normalizedList)).then(() => showToast('Весь тест скопійовано в буфер обміну!'));
           },
           onCopyJson: () => {
             copyTextToClipboard(JSON.stringify({ title: testTitle, questions: normalizedList }, null, 2)).then(() => showToast('JSON тесту скопійовано!'));
@@ -2187,36 +2348,56 @@ ${existingList.length > 0 ? existingList.join('\n') : '(поки порожні�
       }, q.timeLimit || 60);
 
       if (normalizedSingle) {
-        const qClipboard = formatQuestionForClipboard(normalizedSingle, activeQuestionIndex + 1);
-        const applySingle = (asNew) => {
+        const isNew = parsedAction.mode === 'new' || !q.id;
+        if (parsedAction.points === undefined) normalizedSingle.points = isNew ? 1 : clampPoints(q.points);
+
+        const applySingle = async (asNew) => {
+          if (!asNew && currentTest?.id !== askedTestId) {
+            showToast('Неможливо оновити: відкрито інший тест. Поверніться до попереднього або додайте питання як нове');
+            return false;
+          }
+          const targetIndex = asNew ? -1 : currentTest.questions.findIndex(item => item.id === q.id);
+          if (!asNew && targetIndex === -1) {
+            showToast('Неможливо оновити: це питання вже видалено. Додайте пропозицію як нове питання');
+            return false;
+          }
+          saveCurrentEditorQuestion();
           recordUndoSnapshot();
-          if (asNew || !currentTest.questions || currentTest.questions.length === 0) {
+          const proposal = JSON.parse(JSON.stringify(normalizedSingle));
+          if (asNew) {
             if (!Array.isArray(currentTest.questions)) currentTest.questions = [];
-            currentTest.questions.push(JSON.parse(JSON.stringify(normalizedSingle)));
+            currentTest.questions.push(proposal);
             activeQuestionIndex = currentTest.questions.length - 1;
-            showToast('Нове запитання додано до тесту!');
           } else {
-            const targetQ = currentTest.questions[activeQuestionIndex] || currentTest.questions[0];
-            Object.assign(targetQ, JSON.parse(JSON.stringify(normalizedSingle)), { id: targetQ.id });
-            showToast('Поточне запитання оновлено!');
+            const target = currentTest.questions[targetIndex];
+            Object.assign(target, proposal, {
+              id: target.id,
+              images: target.images || [],
+              imageUrl: target.imageUrl || '',
+              explanation: proposal.explanation || target.explanation || ''
+            });
+            activeQuestionIndex = targetIndex;
           }
           renderQuestionsNav();
           loadQuestionIntoEditor(activeQuestionIndex);
           updateTestAnalytics();
-          saveDraftToStorage();
+          const saved = await persistStudioTestToServer();
           if (typeof window.switchTabTo === 'function') {
             window.switchTabTo('testEditor');
           }
+          showToast(!saved ? NOT_SAVED : (asNew ? 'Нове питання додано до тесту' : `Питання #${activeQuestionIndex + 1} оновлено`));
+          return true;
         };
 
         cardData = {
-          title: `Пропозиція питання [${STUDIO_TYPE_LABELS[normalizedSingle.type] || normalizedSingle.type}]:`,
-          items: [normalizedSingle.text, ...formatQuestionSummaryLines(normalizedSingle)],
-          explanation: normalizedSingle.explanation || '',
-          onApply: () => applySingle(false),
+          title: isNew ? 'Нове питання' : `Пропозиція для питання #${askedIndex + 1}`,
+          singleQuestion: normalizedSingle,
+          isNew,
+          applyLabel: `Оновити питання #${askedIndex + 1}`,
+          onApply: q.id ? () => applySingle(false) : null,
           onAddNew: () => applySingle(true),
-          onCopyQuestion: () => {
-            copyTextToClipboard(qClipboard).then(() => showToast('Запитання скопійовано в буфер обміну!'));
+          onCopyText: () => {
+            copyTextToClipboard(formatQuestionForClipboard(normalizedSingle, 1)).then(() => showToast('Питання скопійовано'));
           },
           onCopyJson: () => {
             copyTextToClipboard(JSON.stringify(normalizedSingle, null, 2)).then(() => showToast('JSON скопійовано!'));
@@ -2226,7 +2407,7 @@ ${existingList.length > 0 ? existingList.join('\n') : '(поки порожні�
     }
 
     if (!cleanReply) {
-      cleanReply = cardData ? 'Готово! Перевірте згенерований результат нижче:' : 'Відповідь від Gemini:';
+      cleanReply = cardData ? 'Готово. Перевірте результат:' : 'Gemini надіслав порожню відповідь. Спробуйте сформулювати запит інакше.';
     }
 
     appendChatMessage('assistant', cleanReply, cardData);
@@ -2236,8 +2417,9 @@ ${existingList.length > 0 ? existingList.join('\n') : '(поки порожні�
     sendBtn.addEventListener('click', () => handleSend());
   }
   if (input) {
+    input.addEventListener('input', resizeInput);
     input.addEventListener('keydown', (e) => {
-      if (e.key === 'Enter' && !e.shiftKey) {
+      if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) {
         e.preventDefault();
         handleSend();
       }
@@ -2277,88 +2459,109 @@ function appendChatMessage(role, text, cardData = null) {
   if (!container) return;
 
   const msg = document.createElement('div');
-  msg.className = `chat-msg ${role}`;
-
-  let inner = '';
-  if (role === 'assistant') {
-    inner += `<div class="chat-msg-avatar"><img src="/img/icons/star.svg" class="pixel-icon inline" alt=""></div>`;
-  }
-  inner += `<div class="chat-msg-bubble"><div>${escapeHtml(text).replace(/\n/g, '<br>')}</div>`;
-
-  if (cardData) {
-    let listMarkup = '';
-    if (Array.isArray(cardData.selectableQuestions) && cardData.selectableQuestions.length > 0) {
-      listMarkup = `
-        <div class="chat-preview-items">
-          ${cardData.selectableQuestions.map((entry, idx) => `
-            <label class="chat-preview-cb-row">
-              <input type="checkbox" class="chat-q-select-cb" data-idx="${idx}" checked>
-              <div>
-                <div style="font-weight:600;">${escapeHtml(entry.label)}</div>
-                ${entry.summary ? `<div style="font-size:10px; color:var(--text-muted); margin-top:2px;">${escapeHtml(entry.summary)}</div>` : ''}
-              </div>
-            </label>
-          `).join('')}
-        </div>
-      `;
-    } else if (Array.isArray(cardData.items) && cardData.items.length > 0) {
-      listMarkup = `
-        <ul class="chat-action-list">
-          ${cardData.items.map(it => `<li>${escapeHtml(it)}</li>`).join('')}
-        </ul>
-      `;
-    }
-
-    inner += `
-      <div class="chat-action-card">
-        <div class="chat-action-title">${escapeHtml(cardData.title)}</div>
-        ${listMarkup}
-        ${cardData.explanation ? `<div style="font-size:10px; color:var(--text-muted); margin-top:4px;"><img src="/img/icons/bulb.svg" class="pixel-icon inline" alt=""> ${escapeHtml(cardData.explanation)}</div>` : ''}
-        <div class="chat-action-btns" style="display:flex; flex-wrap:wrap; gap:6px; margin-top:8px;">
-          ${cardData.onAppendSelected ? `<button type="button" class="btn-chat-apply btn-chat-append-sel">Додати в поточний тест</button>` : ''}
-          ${cardData.onCreateNewSelected ? `<button type="button" class="btn-chat-new btn-chat-create-sel">Створити як новий тест</button>` : ''}
-          ${cardData.onReplaceSelected ? `<button type="button" class="btn-chat-new btn-chat-replace-sel">Замінити поточний</button>` : ''}
-          ${cardData.onCopyText ? `<button type="button" class="btn-chat-new btn-chat-copy-text">Копіювати</button>` : ''}
-          ${cardData.onCopyQuestion ? `<button type="button" class="btn-chat-new btn-chat-copy-q">Копіювати питання</button>` : ''}
-          ${cardData.onCopyJson ? `<button type="button" class="btn-chat-new btn-chat-copy-json">JSON</button>` : ''}
-          ${cardData.onApply ? `<button type="button" class="btn-chat-apply">Застосувати до поточного</button>` : ''}
-          ${cardData.onAddNew ? `<button type="button" class="btn-chat-new">Додати як нове</button>` : ''}
-        </div>
-      </div>
-    `;
-  }
-
-  inner += `</div>`;
-  msg.innerHTML = inner;
-
-  if (cardData) {
-    const getSelectedQuestions = () => {
-      if (!Array.isArray(cardData.selectableQuestions)) return [];
-      const checked = Array.from(msg.querySelectorAll('.chat-q-select-cb:checked')).map(cb => parseInt(cb.dataset.idx, 10));
-      return checked.map(i => cardData.selectableQuestions[i]?.question).filter(Boolean);
-    };
-
-    const appendSelBtn = msg.querySelector('.btn-chat-append-sel');
-    const createSelBtn = msg.querySelector('.btn-chat-create-sel');
-    const replaceSelBtn = msg.querySelector('.btn-chat-replace-sel');
-    const copyTextBtn = msg.querySelector('.btn-chat-copy-text');
-    const copyQBtn = msg.querySelector('.btn-chat-copy-q');
-    const copyJsonBtn = msg.querySelector('.btn-chat-copy-json');
-    const applyBtn = msg.querySelector('.btn-chat-apply:not(.btn-chat-append-sel)');
-    const addBtn = msg.querySelector('.btn-chat-new:not(.btn-chat-create-sel):not(.btn-chat-replace-sel):not(.btn-chat-copy-text):not(.btn-chat-copy-q):not(.btn-chat-copy-json)');
-
-    if (appendSelBtn && cardData.onAppendSelected) appendSelBtn.addEventListener('click', () => cardData.onAppendSelected(getSelectedQuestions()));
-    if (createSelBtn && cardData.onCreateNewSelected) createSelBtn.addEventListener('click', () => cardData.onCreateNewSelected(getSelectedQuestions()));
-    if (replaceSelBtn && cardData.onReplaceSelected) replaceSelBtn.addEventListener('click', () => cardData.onReplaceSelected(getSelectedQuestions()));
-    if (copyTextBtn && cardData.onCopyText) copyTextBtn.addEventListener('click', cardData.onCopyText);
-    if (copyQBtn && cardData.onCopyQuestion) copyQBtn.addEventListener('click', cardData.onCopyQuestion);
-    if (copyJsonBtn && cardData.onCopyJson) copyJsonBtn.addEventListener('click', cardData.onCopyJson);
-    if (applyBtn && cardData.onApply) applyBtn.addEventListener('click', cardData.onApply);
-    if (addBtn && cardData.onAddNew) addBtn.addEventListener('click', cardData.onAddNew);
-  }
+  msg.className = `chat-msg ${role}${cardData ? ' has-card' : ''}`;
+  msg.innerHTML = `
+    ${role === 'assistant' ? '<div class="chat-msg-avatar"><img src="/img/icons/star.svg" class="pixel-icon inline" alt=""></div>' : ''}
+    <div class="chat-msg-bubble"><div>${role === 'assistant' ? formatChatText(text) : escapeHtml(text).replace(/\n/g, '<br>')}</div></div>
+  `;
+  if (cardData) msg.querySelector('.chat-msg-bubble').appendChild(buildChatCard(cardData));
 
   container.appendChild(msg);
-  container.scrollTop = container.scrollHeight;
+  // A long answer is shown from its beginning.
+  container.scrollTop = role === 'assistant' ? msg.offsetTop - container.offsetTop : container.scrollHeight;
+}
+
+function buildChatCard(cardData) {
+  const card = document.createElement('div');
+  card.className = 'chat-action-card';
+  const questions = cardData.selectableQuestions || (cardData.singleQuestion ? [cardData.singleQuestion] : []);
+  const isList = Array.isArray(cardData.selectableQuestions);
+
+  card.innerHTML = `
+    <div class="chat-action-title">${escapeHtml(cardData.title)}</div>
+    ${isList ? '<label class="qp-select-all"><input type="checkbox" checked> <span></span></label>' : ''}
+    <div class="qp-list"></div>
+    ${Array.isArray(cardData.items) ? `<ul class="chat-action-list">${cardData.items.map(it => `<li>${escapeHtml(it)}</li>`).join('')}</ul>` : ''}
+    <div class="chat-action-status hidden" role="status"></div>
+    <div class="chat-action-btns"></div>
+  `;
+
+  const list = card.querySelector('.qp-list');
+  const selectAll = card.querySelector('.qp-select-all input');
+  const rows = questions.map((q, idx) => {
+    const row = document.createElement('div');
+    row.className = 'qp-card';
+    row.innerHTML = `
+      <label class="qp-title">
+        ${isList ? '<input type="checkbox" class="chat-q-select-cb" checked>' : ''}
+        <span>${isList ? `${idx + 1}. ` : ''}${escapeHtml(q.text)}</span>
+      </label>
+      <div class="qp-opts">${questionAnswersHtml(q)}</div>
+      <div class="qp-meta">${questionMetaHtml(q)}</div>
+    `;
+    renderFormulas(row.querySelector('.qp-title'));
+    renderFormulas(row.querySelector('.qp-opts'));
+    bindPointsInput(row, q, () => syncSelection());
+    const checkbox = row.querySelector('.chat-q-select-cb');
+    if (checkbox) checkbox.addEventListener('change', () => syncSelection());
+    list.appendChild(row);
+    return { q, row, checkbox };
+  });
+  const selected = () => rows.filter(r => !r.checkbox || r.checkbox.checked).map(r => r.q);
+
+  function syncSelection() {
+    if (!selectAll) return;
+    const chosen = selected();
+    const points = chosen.reduce((sum, q) => sum + clampPoints(q.points), 0);
+    card.querySelector('.qp-select-all span').textContent = `Обрано ${chosen.length} з ${rows.length} • ${points} б.`;
+    selectAll.checked = chosen.length === rows.length;
+    selectAll.indeterminate = chosen.length > 0 && chosen.length < rows.length;
+    rows.forEach(r => r.row.classList.toggle('is-unchecked', !r.checkbox.checked));
+  }
+  if (selectAll) {
+    selectAll.addEventListener('change', () => {
+      rows.forEach(r => { r.checkbox.checked = selectAll.checked; });
+      syncSelection();
+    });
+  }
+  syncSelection();
+
+  const btnWrap = card.querySelector('.chat-action-btns');
+  const status = card.querySelector('.chat-action-status');
+  const addButton = (label, className, action, doneText) => {
+    if (typeof action !== 'function') return;
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = className;
+    btn.textContent = label;
+    btn.addEventListener('click', async () => {
+      if (!doneText) {
+        action();
+        return;
+      }
+      const buttons = [...btnWrap.querySelectorAll('button')];
+      buttons.forEach(b => { b.disabled = true; });
+      try {
+        if (await action(selected())) {
+          status.textContent = doneText;
+          status.classList.remove('hidden');
+        }
+      } finally {
+        buttons.forEach(b => { b.disabled = false; });
+      }
+    });
+    btnWrap.appendChild(btn);
+  };
+
+  addButton('Додати до тесту', 'btn-chat-apply', cardData.onAppendSelected, 'Додано до тесту');
+  addButton('Створити новий тест', 'btn-chat-new', cardData.onCreateNewSelected, 'Створено новий тест');
+  addButton('Замінити всі питання', 'btn-chat-new', cardData.onReplaceSelected, 'Питання тесту замінено');
+  if (!cardData.isNew) addButton(cardData.applyLabel, 'btn-chat-apply', cardData.onApply, 'Питання оновлено');
+  addButton('Додати як нове', cardData.isNew ? 'btn-chat-apply' : 'btn-chat-new', cardData.onAddNew, 'Додано як нове питання');
+  if (cardData.isNew) addButton(cardData.applyLabel, 'btn-chat-new', cardData.onApply, 'Питання оновлено');
+  addButton('Копіювати', 'btn-chat-link', cardData.onCopyText);
+  addButton('JSON', 'btn-chat-link', cardData.onCopyJson);
+  return card;
 }
 
 function appendTypingIndicator() {
@@ -2528,59 +2731,6 @@ function renderOptionsListInto(container, q, isMobile) {
   }
 }
 
-function bindMassImportModal() {
-  const openBtn = document.getElementById('openImportModalBtn');
-  const modal = document.getElementById('massImportModal');
-  const closeBtn = document.getElementById('closeImportModalBtn');
-  const textarea = document.getElementById('importRawTextarea');
-  const countLabel = document.getElementById('importParsedCount');
-  const appendBtn = document.getElementById('importAppendBtn');
-  const replaceBtn = document.getElementById('importReplaceBtn');
-
-  if (openBtn && modal) {
-    openBtn.addEventListener('click', () => {
-      modal.classList.remove('hidden');
-      parseAndShowStats();
-    });
-  }
-  const close = () => { if (modal) modal.classList.add('hidden'); };
-  if (closeBtn) closeBtn.addEventListener('click', close);
-
-  const parseAndShowStats = () => {
-    if (!textarea || !countLabel) return;
-    const parsed = parseRawTestText(textarea.value);
-    countLabel.textContent = `Розпізнано питань: ${parsed.length}`;
-  };
-
-  if (textarea) textarea.addEventListener('input', parseAndShowStats);
-
-  const applyImport = (replace) => {
-    if (!textarea) return;
-    const parsed = parseRawTestText(textarea.value);
-    if (parsed.length === 0) {
-      showToast('Не вдалося розпізнати питання у тексті');
-      return;
-    }
-    recordUndoSnapshot();
-    if (replace) {
-      currentTest.questions = parsed;
-      activeQuestionIndex = 0;
-    } else {
-      currentTest.questions.push(...parsed);
-      activeQuestionIndex = currentTest.questions.length - parsed.length;
-    }
-    close();
-    renderQuestionsNav();
-    loadQuestionIntoEditor(activeQuestionIndex);
-    updateTestAnalytics();
-    saveDraftToStorage();
-    showToast(`Успішно імпортовано ${parsed.length} питань!`);
-  };
-
-  if (appendBtn) appendBtn.addEventListener('click', () => applyImport(false));
-  if (replaceBtn) replaceBtn.addEventListener('click', () => applyImport(true));
-}
-
 function parseRawTestText(raw) {
   if (!raw || !raw.trim()) return [];
   const lines = raw.split('\n').map(l => l.trim()).filter(Boolean);
@@ -2608,11 +2758,11 @@ function parseRawTestText(raw) {
         explanation: ''
       };
     } else if (isOpt && currentQ) {
-      let isCorrect = line.includes('*') || line.includes('+');
-      let optText = line.replace(/^([А-ЯA-Zа-яa-z0-9])[\.\)]\s*/i, '').replace(/[\*\+]/g, '').trim();
-      currentQ.options.push(optText);
-      if (isCorrect) {
-        currentQ.correct = currentQ.options.length - 1;
+      const optText = line.replace(/^([А-ЯA-Zа-яa-z0-9])[\.\)]\s*/i, '');
+      const cleanText = optText.replace(/^[*+]\s*|\s*(?:\(\s*[*+]\s*\)|[*+])$/g, '').trim();
+      currentQ.options.push(cleanText || optText);
+      if (cleanText && cleanText !== optText.trim()) {
+        currentQ.marked = [...(currentQ.marked || []), currentQ.options.length - 1];
       }
     } else if (currentQ) {
       currentQ.text += ' ' + line;
@@ -2624,6 +2774,13 @@ function parseRawTestText(raw) {
   }
 
   questions.forEach(q => {
+    const marked = q.marked || [];
+    delete q.marked;
+    if (marked.length === 1) q.correct = marked[0];
+    if (marked.length > 1) {
+      q.type = 'multiple';
+      q.correct = marked;
+    }
     if (q.options.length === 0) {
       q.type = 'short_answer';
       q.correct = [];
@@ -2647,6 +2804,8 @@ function bindAiGeneratorModal() {
   const subjectInput = document.getElementById('aiSubjectInput');
   const countInput = document.getElementById('aiCountInput');
   const timeLimitInput = document.getElementById('aiTimeLimitInput');
+  const genPointsInput = document.getElementById('aiPointsInput');
+  const genSummary = document.getElementById('aiGenSummary');
   const presetsContainer = document.getElementById('aiCountPresets');
   const gradeInput = document.getElementById('aiGradeInput');
   const diffSelect = document.getElementById('aiDifficultySelect');
@@ -2734,11 +2893,22 @@ function bindAiGeneratorModal() {
     if (errorBox) errorBox.classList.add('hidden');
   };
 
+  const readCount = () => Math.min(50, Math.max(1, parseInt(countInput ? countInput.value : '5', 10) || 5));
+  const readTimeLimit = () => Math.min(600, Math.max(10, parseInt(timeLimitInput ? timeLimitInput.value : '60', 10) || 60));
+  const updateGenSummary = () => {
+    if (!genSummary) return;
+    const count = readCount();
+    genSummary.textContent = `Питань: ${count} • Балів: ${count * clampPoints(genPointsInput?.value)} • Час: до ${Math.ceil(count * readTimeLimit() / 60)} хв`;
+  };
+  [countInput, timeLimitInput, genPointsInput].forEach(el => { if (el) el.addEventListener('input', updateGenSummary); });
+
   const updatePreviewSummary = () => {
     const total = generatedPreviewItems.length;
-    const selected = generatedPreviewItems.filter(it => it.selected).length;
+    const chosen = generatedPreviewItems.filter(it => it.selected);
+    const selected = chosen.length;
+    const points = chosen.reduce((sum, it) => sum + clampPoints(it.question.points), 0);
     if (previewSummaryText) {
-      previewSummaryText.textContent = `Обрано ${selected} з ${total} згенерованих питань`;
+      previewSummaryText.textContent = `Обрано ${selected} з ${total} • ${points} б.`;
     }
     if (previewSelectAll) {
       previewSelectAll.checked = total > 0 && selected === total;
@@ -2787,6 +2957,7 @@ function bindAiGeneratorModal() {
       }
       const norm = normalizeStudioQuestion(data.question, entry.question.timeLimitSeconds || 60);
       if (!norm) throw new Error('Отримано некоректний формат питання');
+      norm.points = clampPoints(entry.question.points);
       generatedPreviewItems[idx] = { question: norm, selected: true };
       renderPreviewCards();
       showToast(tweak === 'replace' ? `Питання #${idx + 1} замінено!` : `Складність питання #${idx + 1} оновлено!`);
@@ -2805,31 +2976,24 @@ function bindAiGeneratorModal() {
       card.className = 'ai-preview-card' + (entry.selected ? '' : ' is-unchecked');
       card.dataset.idx = idx;
 
-      const summaryLines = formatQuestionSummaryLines(q);
-      const typeLabel = STUDIO_TYPE_LABELS[q.type] || q.type;
-
       card.innerHTML = `
-        <div class="ai-preview-card-head">
-          <label class="ai-preview-title-wrap" style="cursor:pointer;">
-            <input type="checkbox" class="ai-preview-item-cb" data-idx="${idx}" ${entry.selected ? 'checked' : ''} style="margin-top:3px; accent-color:var(--accent);">
-            <div style="min-width:0;">
-              <div style="font-size:12.5px; font-weight:700; color:var(--text); line-height:1.4;">
-                ${idx + 1}. ${escapeHtml(q.text)}
-                <span class="tag-badge" style="font-size:10px; margin-left:6px; vertical-align:middle;">${escapeHtml(typeLabel)}</span>
-              </div>
-            </div>
-          </label>
+        <label class="qp-title">
+          <input type="checkbox" class="ai-preview-item-cb" ${entry.selected ? 'checked' : ''}>
+          <span>${idx + 1}. ${escapeHtml(q.text)}</span>
+        </label>
+        <div class="qp-opts">${questionAnswersHtml(q)}</div>
+        <div class="qp-meta">
+          ${questionMetaHtml(q)}
           <div class="ai-preview-q-actions">
-            <button type="button" class="ai-q-mini-btn" data-action="replace" title="Замінити іншим питанням">Перегенерувати</button>
+            <button type="button" class="ai-q-mini-btn" data-action="replace" title="Замінити іншим питанням">Інше питання</button>
             <button type="button" class="ai-q-mini-btn" data-action="harder" title="Ускладнити це питання">Складніше</button>
             <button type="button" class="ai-q-mini-btn" data-action="easier" title="Спростити це питання">Простіше</button>
           </div>
         </div>
-        <div class="ai-preview-details">
-          ${summaryLines.map(line => `<div>${escapeHtml(line)}</div>`).join('')}
-          ${q.explanation ? `<div style="margin-top:4px; color:var(--accent); font-size:11px;">Пояснення: ${escapeHtml(q.explanation)}</div>` : ''}
-        </div>
       `;
+      renderFormulas(card.querySelector('.qp-title'));
+      renderFormulas(card.querySelector('.qp-opts'));
+      bindPointsInput(card, q, updatePreviewSummary);
 
       const cb = card.querySelector('.ai-preview-item-cb');
       if (cb) {
@@ -2855,6 +3019,7 @@ function bindAiGeneratorModal() {
       countInput.value = cnt;
       presetsContainer.querySelectorAll('.preset-chip').forEach(c => c.classList.remove('active'));
       btn.classList.add('active');
+      updateGenSummary();
     });
     countInput.addEventListener('input', () => {
       const val = countInput.value;
@@ -2942,7 +3107,9 @@ function bindAiGeneratorModal() {
     if (subjectInput && currentTest?.subject) subjectInput.value = currentTest.subject;
     if (gradeInput && currentTest?.class) gradeInput.value = currentTest.class;
     updateSourceBadge();
+    updateGenSummary();
     syncNumericHintVisibility();
+    if (aiEnabled === false) showConfigError('Gemini не налаштовано на сервері: потрібен ключ GEMINI_API_KEY.');
     modal.classList.remove('hidden');
   };
 
@@ -2990,8 +3157,9 @@ function bindAiGeneratorModal() {
     const subject = subjectInput ? subjectInput.value.trim() : '';
     const grade = gradeInput ? (gradeInput.value.trim() || '10-11 клас') : '10-11 клас';
     const difficulty = diffSelect ? diffSelect.value : 'medium';
-    const count = Math.min(50, Math.max(1, parseInt(countInput ? countInput.value : '5', 10) || 5));
-    const timeLimitSeconds = Math.min(600, Math.max(10, parseInt(timeLimitInput ? timeLimitInput.value : '60', 10) || 60));
+    const count = readCount();
+    const timeLimitSeconds = readTimeLimit();
+    const points = clampPoints(genPointsInput?.value);
     const customInstructions = customInstInput ? customInstInput.value.trim() : '';
     const questionTypes = getSelectedTypes();
     const tolRaw = numTolSelect ? numTolSelect.value : 'auto';
@@ -3045,6 +3213,7 @@ function bindAiGeneratorModal() {
             grade,
             difficulty,
             count: batchCount,
+            points,
             timeLimitSeconds,
             customInstructions,
             sourceText,
@@ -3120,8 +3289,8 @@ function bindAiGeneratorModal() {
       renderQuestionsNav();
       loadQuestionIntoEditor(activeQuestionIndex);
       updateTestAnalytics();
-      await persistStudioTestToServer();
-      showToast(`Додано ${selected.length} питань до тесту!`);
+      const saved = await persistStudioTestToServer();
+      showToast(saved ? `Додано питань до тесту: ${selected.length}` : NOT_SAVED);
     });
   }
 
@@ -3129,6 +3298,8 @@ function bindAiGeneratorModal() {
     applyReplaceBtn.addEventListener('click', async () => {
       const selected = getSelectedPreviewQuestions();
       if (selected.length === 0) return;
+      if (currentTest.questions?.length > 0 && typeof window.adminConfirm === 'function'
+        && !await window.adminConfirm(`Замінити всі питання тесту (${currentTest.questions.length})?\nПовернути їх можна буде кнопкою «Відмінити».`)) return;
       recordUndoSnapshot();
       currentTest.questions = selected;
       activeQuestionIndex = 0;
@@ -3137,8 +3308,8 @@ function bindAiGeneratorModal() {
       renderQuestionsNav();
       loadQuestionIntoEditor(0);
       updateTestAnalytics();
-      await persistStudioTestToServer();
-      showToast(`Питання тесту замінено (${selected.length} шт.)!`);
+      const saved = await persistStudioTestToServer();
+      showToast(saved ? `Питання тесту замінено: ${selected.length}` : NOT_SAVED);
     });
   }
 
@@ -3261,7 +3432,7 @@ function bindPrintExportModal() {
   };
 
   const calculateTotalScore = () => {
-    return (currentTest.questions || []).reduce((acc, q) => acc + (parseInt(q.points) || 1), 0);
+    return (currentTest.questions || []).reduce((acc, q) => acc + clampPoints(q.points), 0);
   };
 
   const generateSheetHtml = (forWord = false) => {
@@ -3641,14 +3812,8 @@ ${content}
 }
 
 function showToast(message) {
-  const toast = document.getElementById('studioToast');
-  if (!toast) return;
-  toast.textContent = message;
-  toast.classList.remove('hidden');
-  clearTimeout(toast._timeout);
-  toast._timeout = setTimeout(() => {
-    toast.classList.add('hidden');
-  }, 2600);
+  const isProblem = /не вдалося|помилка|неможливо|оберіть|введіть/i.test(message);
+  if (typeof window.showAdminToast === 'function') window.showAdminToast(message, !isProblem);
 }
 
 function escapeHtml(str) {

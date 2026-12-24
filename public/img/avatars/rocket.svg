@@ -1,29 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" width="64" height="64">
-  <defs>
-    <linearGradient id="rocketBody" x1="0%" y1="0%" x2="100%" y2="0%">
-      <stop offset="0%" stop-color="#ffffff"/>
-      <stop offset="50%" stop-color="#f1f5f9"/>
-      <stop offset="100%" stop-color="#cbd5e1"/>
-    </linearGradient>
-    <linearGradient id="rocketRed" x1="0%" y1="0%" x2="0%" y2="100%">
-      <stop offset="0%" stop-color="#f87171"/>
-      <stop offset="100%" stop-color="#dc2626"/>
-    </linearGradient>
-    <linearGradient id="flameGrad" x1="0%" y1="0%" x2="0%" y2="100%">
-      <stop offset="0%" stop-color="#fde047"/>
-      <stop offset="40%" stop-color="#f97316"/>
-      <stop offset="100%" stop-color="#ef4444"/>
-    </linearGradient>
-  </defs>
-  <path d="M24 44 Q32 60 32 60 Q32 60 40 44 Z" fill="url(#flameGrad)"/>
-  <path d="M27 44 Q32 54 32 54 Q32 54 37 44 Z" fill="#fef08a"/>
-  <path d="M16 35 L7 47 L20 45 Z" fill="url(#rocketRed)"/>
-  <path d="M48 35 L57 47 L44 45 Z" fill="url(#rocketRed)"/>
-  <path d="M32 5 C21 14 17 28 17 43 L47 43 C47 28 43 14 32 5 Z" fill="url(#rocketBody)"/>
-  <path d="M32 5 C27 9 23 15 22 20 L42 20 C41 15 37 9 32 5 Z" fill="url(#rocketRed)"/>
-  <rect x="22" y="41" width="20" height="3" rx="1.5" fill="#64748b"/>
-  <circle cx="32" cy="29" r="7.5" fill="#0369a1"/>
-  <circle cx="32" cy="29" r="5.5" fill="#38bdf8"/>
-  <circle cx="30" cy="27" r="1.8" fill="#ffffff"/>
-  <path d="M29 33 Q32 34 35 33" stroke="#0284c7" stroke-width="1.2" fill="none" stroke-linecap="round"/>
+  <defs><linearGradient id="g" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#ffffff"/><stop offset="1" stop-color="#d5deee"/></linearGradient><g id="s"><path d="M32 3C42 11 45.5 22 45.5 34L42 45H22L18.5 34C18.5 22 22 11 32 3Z"/><path d="M24 45H40C41 53 35 56 32 62C29 56 23 53 24 45Z"/><path d="M19.5 28C11 33 9 41 10 50L22 45Z"/><g transform="matrix(-1 0 0 1 64 0)"><path d="M19.5 28C11 33 9 41 10 50L22 45Z"/></g></g></defs>
+  <g transform="translate(2.2 1.6) scale(.94) rotate(38 32 32)"><use href="#s" fill="#fff" stroke="#fff" stroke-width="8" stroke-linejoin="round"/>
+  <use href="#s" fill="#2b2140" stroke="#2b2140" stroke-width="4" stroke-linejoin="round"/>
+  <path d="M24 45H40C41 53 35 56 32 62C29 56 23 53 24 45Z" fill="#ff8a1f"/><path d="M28 46H36C36.5 50 33.5 52 32 56C30.5 52 27.5 50 28 46Z" fill="#ffe45c"/><path d="M19.5 28C11 33 9 41 10 50L22 45Z" fill="#f0445a"/><g transform="matrix(-1 0 0 1 64 0)"><path d="M19.5 28C11 33 9 41 10 50L22 45Z" fill="#f0445a"/></g><path d="M32 3C42 11 45.5 22 45.5 34L42 45H22L18.5 34C18.5 22 22 11 32 3Z" fill="url(#g)"/><path d="M32 3C37.5 7.5 41 13 43 19H21C23 13 26.5 7.5 32 3Z" fill="#f0445a"/><rect x="21" y="40.5" width="22" height="5" rx="1.5" fill="#5b4d7a"/><circle cx="32" cy="29" r="7.2" fill="#3cb8f5" stroke="#2b2140" stroke-width="2.4"/><path d="M28.5 28A4 4 0 0 1 32 25" fill="none" stroke="#fff" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"/></g>
 </svg>

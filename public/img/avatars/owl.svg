@@ -1,29 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" width="64" height="64">
-  <defs>
-    <linearGradient id="owlBody" x1="0%" y1="0%" x2="0%" y2="100%">
-      <stop offset="0%" stop-color="#818cf8"/>
-      <stop offset="100%" stop-color="#4f46e5"/>
-    </linearGradient>
-    <linearGradient id="owlBelly" x1="0%" y1="0%" x2="0%" y2="100%">
-      <stop offset="0%" stop-color="#ffffff"/>
-      <stop offset="100%" stop-color="#e0e7ff"/>
-    </linearGradient>
-  </defs>
-  <path d="M13 8 L24 22 L11 25 Z" fill="#4338ca"/>
-  <path d="M51 8 L40 22 L53 25 Z" fill="#4338ca"/>
-  <ellipse cx="32" cy="36" rx="22" ry="20" fill="url(#owlBody)"/>
-  <ellipse cx="32" cy="43" rx="15" ry="12" fill="url(#owlBelly)"/>
-  <circle cx="22" cy="29" r="9" fill="#ffffff"/>
-  <circle cx="42" cy="29" r="9" fill="#ffffff"/>
-  <circle cx="22" cy="29" r="6" fill="#f59e0b"/>
-  <circle cx="42" cy="29" r="6" fill="#f59e0b"/>
-  <circle cx="22.5" cy="29" r="4.2" fill="#1e1b4b"/>
-  <circle cx="41.5" cy="29" r="4.2" fill="#1e1b4b"/>
-  <circle cx="24.5" cy="27" r="1.8" fill="#ffffff"/>
-  <circle cx="43.5" cy="27" r="1.8" fill="#ffffff"/>
-  <circle cx="21" cy="31" r="0.8" fill="#ffffff"/>
-  <circle cx="40" cy="31" r="0.8" fill="#ffffff"/>
-  <polygon points="32,33 27,40 37,40" fill="#f97316"/>
-  <path d="M27 45 Q32 48 37 45" stroke="#6366f1" stroke-width="1.8" fill="none" stroke-linecap="round"/>
-  <path d="M25 49 Q32 52 39 49" stroke="#6366f1" stroke-width="1.8" fill="none" stroke-linecap="round"/>
+  <defs><linearGradient id="g" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#9b7bff"/><stop offset="1" stop-color="#6a45e0"/></linearGradient><g id="s"><path d="M10 8Q20 14 32 14Q44 14 54 8Q58 20 57 35C57 49 46 58 32 58C18 58 7 49 7 35Q6 20 10 8Z"/></g></defs>
+  <use href="#s" fill="#fff" stroke="#fff" stroke-width="8" stroke-linejoin="round"/>
+  <use href="#s" fill="#2b2140" stroke="#2b2140" stroke-width="4" stroke-linejoin="round"/>
+  <path d="M10 8Q20 14 32 14Q44 14 54 8Q58 20 57 35C57 49 46 58 32 58C18 58 7 49 7 35Q6 20 10 8Z" fill="url(#g)"/><ellipse cx="32" cy="49" rx="13" ry="9" fill="#e9e0ff"/><path d="M25 48.5Q27 51 29 48.5M30 48.5Q32 51 34 48.5M35 48.5Q37 51 39 48.5M27.5 53Q29.5 55.5 31.5 53M32.5 53Q34.5 55.5 36.5 53" fill="none" stroke="#8a68ef" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/><path d="M7.5 33C13 38 15 46 14.5 51.5C9.5 47 7 41 7.5 33Z" fill="#4c2bb8"/><g transform="matrix(-1 0 0 1 64 0)"><path d="M7.5 33C13 38 15 46 14.5 51.5C9.5 47 7 41 7.5 33Z" fill="#4c2bb8"/></g><circle cx="21" cy="29" r="11" fill="#fff"/><circle cx="21" cy="29" r="7.6" fill="#ffc233"/><circle cx="21" cy="29" r="5" fill="#2b2140"/><circle cx="22.8" cy="26.8" r="1.9" fill="#fff"/><circle cx="43" cy="29" r="11" fill="#fff"/><circle cx="43" cy="29" r="7.6" fill="#ffc233"/><circle cx="43" cy="29" r="5" fill="#2b2140"/><circle cx="44.8" cy="26.8" r="1.9" fill="#fff"/><path d="M27.5 33.5Q32 30 36.5 33.5L32 42Z" fill="#ff8a1f" stroke="#2b2140" stroke-width="1.6" stroke-linejoin="round"/>
 </svg>
